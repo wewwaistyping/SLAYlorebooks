@@ -8,7 +8,7 @@ import {
 } from '../../../../world-info.js';
 import { store, entries, getEntry, val, setField, setMode, setDisabled, setPosition, markDirty, fillMissing, flush } from './store.js';
 import { esc, plural, isSeparator, folderName, POSITIONS, positionValue, prefs, savePrefs, debounce } from './util.js';
-import { keyChipInner, entryMatches, buildKey, guessKeyType, typesForWord, canAutoRegex } from './keys.js';
+import { keyChipInner, keyWordForm, entryMatches, buildKey, guessKeyType, typesForWord, canAutoRegex } from './keys.js';
 import { mountBuilder } from './builder.js';
 import { insertAfter, moveToFolder, orderFollowsPosition, moveStep } from './order.js';
 import { askTarget, transferEntries } from './transfer.js';
@@ -49,6 +49,42 @@ function stmbBtnHTML(e) {
     return `<button type="button" class="lbw-btn lbw-stmb" data-act="stmb" title="${tip}"${noRun ? ' disabled' : ''}>↻ <span class="lbw-long">${kind === 'sidePrompt' ? tr('Перегенерировать side prompt') : tr('Перегенерировать память')}</span><span class="lbw-short">MemoryBooks</span></button>`;
 }
 
+/**
+ * SillyTavern attaches select2 lists (character filter, triggers, keys) to <body>. A modal dialog is drawn above
+ * the whole page, so those lists opened underneath the window. Every select2 that appears in the dialog is
+ * set up again with the dialog as its parent. The form builds its fields when it unfolds and may rebuild them,
+ * hence the observer. Returns the function that stops watching.
+ */
+function keepSelect2InDialog(dlg) {
+    if (!dlg || !window.jQuery?.fn?.select2) return () => {};
+    const $dlg = $(dlg);
+    const fix = () => {
+        $dlg.find('select').each(function () {
+            const $s = $(this);
+            const s2 = $s.data('select2');
+            if (!s2) return;
+            const parent = s2.options?.get?.('dropdownParent');
+            if (parent && $(parent)[0] === dlg) return;
+            const opts = s2.options?.options;
+            if (!opts) return;
+            try {
+                // the <select> keeps its options and SillyTavern's handlers; only the select2 shell is rebuilt
+                $s.select2('destroy');
+                $s.select2({ ...opts, dropdownParent: $dlg });
+            } catch (err) { console.warn('[SLAYlorebooks] select2 re-attach failed', err); }
+        });
+    };
+    let queued = false;
+    const watch = new MutationObserver(() => {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(() => { queued = false; fix(); });
+    });
+    watch.observe(dlg, { childList: true, subtree: true });
+    fix();
+    return () => watch.disconnect();
+}
+
 const LOGIC = [
     { v: 0, l: tr('И любой из них') },
     { v: 3, l: tr('И все сразу') },
@@ -78,6 +114,47 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
             if (target.isConnected) target.textContent = `${n} ${tr('ток.')}`;
         } catch { /* tokenizer unavailable */ }
     }, 700);
+
+    // ---------- folding a key list ----------
+    // Remembered for every entry (a long list gets in the way everywhere); open by default.
+    // tempOpen: lists opened for a moment on this entry (after "all to regex"), the remembered choice stays
+    const tempOpen = new Set();
+    const folded = kind => !!p.foldKeys?.[kind] && !tempOpen.has(kind);
+
+    function foldBtnHTML(kind, label) {
+        const f = folded(kind);
+        return `<button type="button" class="lbw-sec-fold" data-act="fold" data-kind="${kind}" aria-expanded="${!f}" title="${f ? tr('Развернуть список') : tr('Свернуть список')}">${label}</button>`;
+    }
+
+    /** One line in place of a folded list: the first keys as words. */
+    function peekText(e, kind) {
+        const arr = Array.isArray(e[kind]) ? e[kind] : [];
+        if (!arr.length) return tr('нет ключей');
+        const word = k => {
+            const w = keyWordForm(k);
+            if (w !== 'regex') return w;
+            const s = String(k).trim();
+            return s.length > 24 ? s.slice(0, 23) + '…' : s;
+        };
+        return arr.slice(0, 15).map(word).filter(Boolean).join(' · ') + (arr.length > 15 ? ' …' : '');
+    }
+
+    function peekHTML(e, kind) {
+        return `<button type="button" class="lbw-keys-peek" data-act="fold" data-kind="${kind}" title="${tr('Развернуть список')}">${esc(peekText(e, kind))}</button>`;
+    }
+
+    function setFold(kind, on, { remember = true } = {}) {
+        if (remember) {
+            p.foldKeys = { ...(p.foldKeys || {}), [kind]: on };
+            savePrefs();
+            tempOpen.delete(kind);
+        } else if (!on) tempOpen.add(kind);
+        const sec = el.querySelector(`.lbw-sec-keys[data-kind="${kind}"]`);
+        if (!sec) return;
+        sec.classList.toggle('lbw-folded', on);
+        const b = sec.querySelector('.lbw-sec-fold');
+        if (b) { b.setAttribute('aria-expanded', String(!on)); b.title = on ? tr('Развернуть список') : tr('Свернуть список'); }
+    }
 
     function keysHTML(e, kind) {
         const arr = Array.isArray(e[kind]) ? e[kind] : [];
@@ -131,7 +208,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
     function render(nextUid = uid) {
         const sameEntry = nextUid === uid;
         uid = nextUid;
-        if (!sameEntry) { conv = { uid: null, key: null, keysecondary: null }; convOpen = null; }
+        if (!sameEntry) { conv = { uid: null, key: null, keysecondary: null }; convOpen = null; tempOpen.clear(); }
         const e = uid == null ? null : getEntry(uid);
         if (!store.data) { el.innerHTML = `<div class="lbw-empty">${tr('Выбери лорбук в строке выше или создай новый.')}</div>`; return; }
         if (!e) { el.innerHTML = `<div class="lbw-empty">${tr('Выбери запись слева.')}</div>`; return; }
@@ -174,21 +251,23 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
                 <label class="lbw-check"><input type="checkbox" data-f="enabled"${e.disable ? '' : ' checked'}>${tr('Включена')}</label>
             </div>
             ${Number(e.position) === 7 ? `<label class="lbw-outlet">${tr('Имя слота (outlet)')}<input class="lbw-in" data-f="outletName" value="${esc(e.outletName || '')}"></label>` : ''}
-            <section class="lbw-sec">
-                <div class="lbw-sec-h">${tr('Ключи')} <span class="lbw-cnt">${(e.key || []).length}</span><span class="lbw-sp"></span>
+            <section class="lbw-sec lbw-sec-keys${folded('key') ? ' lbw-folded' : ''}" data-kind="key">
+                <div class="lbw-sec-h">${foldBtnHTML('key', tr('Ключи'))} <span class="lbw-cnt">${(e.key || []).length}</span><span class="lbw-sp"></span>
                     ${rxBtnHTML(e, 'key')}
                     <button type="button" class="lbw-tgl${p.raw ? ' lbw-on' : ''}" data-act="raw" title="${tr('Показывать ключи как они записаны в файле')}">regex</button>
                     <button type="button" class="lbw-tgl${builderOpen ? ' lbw-on' : ''}" data-act="builder">${tr('Конструктор')}</button>
                 </div>
+                ${peekHTML(e, 'key')}
                 ${keysHTML(e, 'key')}
                 <div class="lbw-rx-slot" data-kind="key">${convHTML(e, 'key')}</div>
                 <div class="lbw-builder-slot"${builderOpen ? '' : ' hidden'}></div>
             </section>
-            <section class="lbw-sec">
-                <div class="lbw-sec-h">${tr('Вторичные ключи')} <span class="lbw-cnt">${k2.length}</span><span class="lbw-sp"></span>
+            <section class="lbw-sec lbw-sec-keys${folded('keysecondary') ? ' lbw-folded' : ''}" data-kind="keysecondary">
+                <div class="lbw-sec-h">${foldBtnHTML('keysecondary', tr('Вторичные ключи'))} <span class="lbw-cnt">${k2.length}</span><span class="lbw-sp"></span>
                     ${rxBtnHTML(e, 'keysecondary')}
                     <lbw-select class="lbw-in lbw-logic" data-f="selectiveLogic" aria-label="${tr('Логика вторичных ключей')}"${k2.length ? '' : ' disabled'}>${LOGIC.map(o => `<option value="${o.v}"${Number(val(e, 'selectiveLogic')) === o.v ? ' selected' : ''}>${o.l}</option>`).join('')}</lbw-select>
                 </div>
+                ${peekHTML(e, 'keysecondary')}
                 ${keysHTML(e, 'keysecondary')}
                 <div class="lbw-rx-slot" data-kind="keysecondary">${convHTML(e, 'keysecondary')}</div>
             </section>
@@ -261,7 +340,10 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         if (!issues.length) { box.innerHTML = ''; return; }
         const hasErr = issues.some(i => i.sev === 'error');
         box.className = 'lbw-ed-issues ' + (hasErr ? 'lbw-ed-issues-error' : 'lbw-ed-issues-warn');
-        box.innerHTML = `<div class="lbw-issues-head">${hasErr ? tr('✖ Здесь есть ошибка') : tr('⚠ Стоит проверить')}</div><ul class="lbw-issues">${issues.map(i =>
+        // folded = one line with the count; some keys are meant to fire several entries, the list is noise then
+        const f = !!p.foldIssues;
+        box.classList.toggle('lbw-folded', f);
+        box.innerHTML = `<button type="button" class="lbw-issues-head" data-act="fold-issues" aria-expanded="${!f}" title="${f ? tr('Развернуть') : tr('Свернуть')}"><span>${hasErr ? tr('✖ Здесь есть ошибка') : tr('⚠ Стоит проверить')}</span> <span class="lbw-cnt">${issues.length}</span><span class="lbw-sp"></span><span class="lbw-issues-arrow" aria-hidden="true">${f ? '▸' : '▾'}</span></button><ul class="lbw-issues">${issues.map(i =>
             `<li class="lbw-issue-${i.sev}"><span class="lbw-issue-ico">${i.sev === 'error' ? '✖' : '⚠'}</span><span>${esc(i.msg)}${i.key ? `<code class="lbw-issue-key">${esc(i.key.length > 120 ? i.key.slice(0, 120) + '…' : i.key)}</code>` : ''}</span></li>`).join('')}</ul>`;
     }
 
@@ -330,6 +412,8 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         const sec = el.querySelector(`.lbw-keys[data-kind="${kind}"]`)?.closest('.lbw-sec');
         const cnt = sec?.querySelector('.lbw-cnt');
         if (cnt) cnt.textContent = String((e[kind] || []).length);
+        const peek = sec?.querySelector('.lbw-keys-peek');
+        if (peek) peek.textContent = peekText(e, kind);
         if (kind === 'keysecondary') {
             const lg = el.querySelector('.lbw-logic');
             if (lg) lg.disabled = !(e.keysecondary || []).length;
@@ -349,11 +433,15 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
             const g = guessKeyType(w);
             const rx = buildKey(w, g.t);
             if (!rx) { next.push(k); continue; }
-            map.set(rx, { w, t: g.t, unsure: g.unsure, checked: false });
+            // Fox and fox give the same regex and become one key; "undo" has to bring back both
+            const had = map.get(rx);
+            map.set(rx, had ? { ...had, all: [...(had.all || [had.w]), w] } : { w, t: g.t, unsure: g.unsure, checked: false, all: [w] });
             next.push(rx);
         }
         conv[kind] = map;
         convOpen = null;
+        // the keys and the "undo" line must be seen: open the list here, the remembered choice stays
+        if (folded(kind)) setFold(kind, false, { remember: false });
         setKeys(e, kind, [...new Set(next)]);
     }
 
@@ -364,7 +452,8 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         if (!c) return;
         const rx = buildKey(c.w, t);
         map.delete(old);
-        map.set(rx, { ...c, t, checked: true });
+        const other = map.get(rx); // another converted key already has this regex: keep its words for "undo" too
+        map.set(rx, { ...c, t, checked: true, all: [...(other ? other.all || [other.w] : []), ...(c.all || [c.w])] });
         convOpen = null;
         setKeys(e, kind, [...new Set(e[kind].map(k => (k === old ? rx : k)))]);
     }
@@ -372,7 +461,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
     function undoConv(e, kind) {
         const map = convOf(kind);
         if (!map) return;
-        const arr = e[kind].map(k => (map.has(k) ? map.get(k).w : k));
+        const arr = e[kind].flatMap(k => (map.has(k) ? (map.get(k).all || [map.get(k).w]) : [k]));
         conv[kind] = null;
         convOpen = null;
         setKeys(e, kind, [...new Set(arr)]);
@@ -441,6 +530,16 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         const act = ev.target.closest('[data-act]')?.dataset.act;
         if (!act) return;
         if (act === 'raw') { p.raw = !p.raw; savePrefs(); render(); }
+        else if (act === 'fold-issues') {
+            p.foldIssues = !p.foldIssues;
+            savePrefs();
+            refreshIssues();
+        }
+        else if (act === 'fold') {
+            const kind = ev.target.closest('[data-kind]').dataset.kind;
+            const sec = el.querySelector(`.lbw-sec-keys[data-kind="${kind}"]`);
+            setFold(kind, !sec?.classList.contains('lbw-folded'));
+        }
         else if (act === 'rx-all') convertAll(e, ev.target.closest('[data-kind]').dataset.kind);
         else if (act === 'rx-undo') undoConv(e, ev.target.closest('[data-kind]').dataset.kind);
         else if (act === 'rx-text') {
@@ -658,6 +757,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
             return JSON.stringify(c);
         };
         const before = norm(untouched);
+        const book = store.name;
         const ctx = SillyTavern.getContext();
         const block = await getWorldEntry(store.name, store.data, e);
         if (!block) return;
@@ -665,15 +765,23 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         const wrap = $('<div class="lbw-native"></div>').append(block);
         const popup = new ctx.Popup(wrap, ctx.POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true, okButton: tr('Готово') });
         const shown = popup.show();
+        const unhook = keepSelect2InDialog(popup.dlg);
         setTimeout(() => {
             const content = block.find('.inline-drawer-content').first();
             if (!content.is(':visible')) block.find('.inline-drawer-toggle').first().trigger('click');
         }, 30);
         await shown;
-        if (store.data?.entries?.[e.uid] === e && norm(e) === before) {
+        unhook();
+        if (store.name !== book || !store.data) return; // another lorebook is open by now
+        const cur = store.data.entries?.[e.uid];
+        if (cur === e) {
             // Nothing meaningful changed: put the entry back byte for byte. Saving it undoes ST's render-time write.
-            store.data.entries[e.uid] = untouched;
-        }
+            if (norm(e) === before) store.data.entries[e.uid] = untouched;
+        } else if (cur && norm(e) !== before) {
+            // The book was re-read while the window was open (another extension saved it), so the window was
+            // editing a copy that is no longer the book: carry what was changed there over to the current one.
+            store.data.entries[e.uid] = e;
+        } else if (!cur) return; // the entry is gone
         markDirty(e.uid);
         onStructure(e.uid);
     }

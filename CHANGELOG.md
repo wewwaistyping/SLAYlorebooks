@@ -1,5 +1,20 @@
 # История версий · Version history
 
+## 0.5.7 — 2026-12-02
+
+- Цветная точка у записи в списке включает и выключает запись одним нажатием.
+- Ключи и вторичные ключи сворачиваются нажатием на заголовок: вместо списка остаётся одна строка с ключами. Жёлтая плашка "Стоит проверить" сворачивается до строки с числом предупреждений. Оба выбора запоминаются для всех записей, по умолчанию всё открыто.
+- "Все настройки ST": выпадающие списки (фильтр персонажей, триггеры) открываются поверх окна, а не под ним.
+- "Вернуть как было" после "Аа→ regex" возвращает оба ключа, если они отличались только регистром (Fox и fox).
+- "order по месту": лорбук, где order уже шли подряд от своего числа (100, 99, 98…), при перестановке нумеруется от этого числа, а не от 1000.
+- Если пока открыто окно "Все настройки ST" другое расширение перезаписало лорбук, правки из окна переносятся в свежую версию, а старая копия больше не затирает файл.
+- The coloured dot next to an entry in the list turns the entry on or off with one click.
+- Keys and secondary keys fold by clicking their heading: one line of keys stays in place of the list. The yellow "Worth checking" box folds to a line with the number of warnings. Both choices are remembered for every entry; everything is open by default.
+- "All ST settings": drop-down lists (character filter, triggers) open above the window, not underneath it.
+- "Undo" after "Аа→ regex" brings back both keys when they differed only in case (Fox and fox).
+- "Order follows the list": a lorebook whose orders already counted down from its own number (100, 99, 98…) is renumbered from that number on reorder, not from 1000.
+- If another extension rewrites the lorebook while the "All ST settings" window is open, the edits made in the window go into the fresh version, and the old copy no longer overwrites the file.
+
 ## 0.5.6 — 2026-11-21
 
 - MemoryBooks: у записей, которые она создала, в форме есть кнопка "Перегенерировать память" (или side prompt). Раньше эта кнопка была только в родном списке таверны, который расширение прячет. Нажатие передаётся самой MemoryBooks, её проверки и окно подтверждения остаются.

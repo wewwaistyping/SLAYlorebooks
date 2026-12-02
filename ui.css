@@ -154,6 +154,12 @@ button { font: inherit; color: inherit; }
 .lbw-row.lbw-sel, .lbw-fold.lbw-sel { background: var(--lbw-sel); box-shadow: inset 3px 0 0 var(--lbw-accent); }
 .lbw-row.lbw-dis .lbw-row-t { opacity: .55; text-decoration: line-through; }
 .lbw-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+/* in the list the dot is a switch; the invisible ring around it makes it easy to hit */
+.lbw-dot-btn { padding: 0; margin: 0; border: 0; appearance: none; -webkit-appearance: none; cursor: pointer; position: relative; box-sizing: border-box; min-width: 0; min-height: 0; }
+.lbw-dot-btn::before { content: ''; position: absolute; inset: -9px -7px; }
+.lbw-dot-btn:focus-visible { outline: 2px solid var(--lbw-chip-b); outline-offset: 2px; }
+@media (hover: hover) { .lbw-dot-btn:hover { outline: 2px solid var(--lbw-chip-b); outline-offset: 2px; } }
+.lbw-dot-btn.lbw-off { background: transparent; }
 .lbw-con { background: var(--lbw-con); }
 .lbw-key { background: var(--lbw-key); }
 .lbw-vec { background: var(--lbw-vec); }
@@ -200,6 +206,16 @@ button { font: inherit; color: inherit; }
 .lbw-sec { display: flex; flex-direction: column; gap: 7px; }
 .lbw-sec-h { display: flex; align-items: center; gap: 8px; font-size: .78em; text-transform: uppercase; letter-spacing: .07em; color: var(--lbw-muted); font-weight: 600; }
 .lbw-cnt { text-transform: none; letter-spacing: 0; font-weight: 400; font-family: var(--monoFontFamily, monospace); }
+
+/* a key list can be folded: the heading is the switch, one line of keys stays in its place */
+.lbw-sec-fold { background: none; border: 0; padding: 0; margin: 0; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; text-align: left; }
+.lbw-sec-fold::before { content: '▾'; font-size: 1.1em; line-height: 1; width: .8em; text-align: center; }
+.lbw-folded .lbw-sec-fold::before { content: '▸'; }
+.lbw-sec-fold:hover { color: var(--lbw-fg); }
+.lbw-keys-peek { display: none; background: none; border: 1px dashed var(--lbw-line); border-radius: 8px; padding: 6px 10px; color: var(--lbw-muted); font: inherit; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.lbw-keys-peek:hover { color: var(--lbw-fg); border-color: var(--lbw-chip-b); }
+.lbw-sec-keys.lbw-folded > .lbw-keys-peek { display: block; }
+.lbw-sec-keys.lbw-folded > .lbw-keys, .lbw-sec-keys.lbw-folded > .lbw-rx-slot { display: none; }
 .lbw-tgl { background: none; border: 1px solid var(--lbw-line); color: var(--lbw-muted); border-radius: 6px; padding: 1px 9px; font-size: 1.15em; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 400; }
 .lbw-tgl:hover { color: var(--lbw-fg); }
 .lbw-tgl.lbw-on { color: var(--lbw-fg); border-color: var(--lbw-accent); background: var(--lbw-chip); }
@@ -311,7 +327,12 @@ button { font: inherit; color: inherit; }
 .lbw-ed-issues { border: 1px solid var(--lbw-line); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 5px; font-size: .9em; }
 .lbw-ed-issues-error { border-color: color-mix(in srgb, var(--lbw-danger) 60%, transparent); background: color-mix(in srgb, var(--lbw-danger) 8%, transparent); }
 .lbw-ed-issues-warn { border-color: color-mix(in srgb, var(--lbw-warn) 45%, transparent); }
-.lbw-issues-head { font-weight: 600; }
+.lbw-issues-head { font-weight: 600; display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: 0; padding: 0; margin: 0; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.lbw-issues-head .lbw-cnt { opacity: .8; }
+.lbw-issues-arrow { font-size: 1.1em; line-height: 1; opacity: .8; }
+.lbw-issues-head:hover .lbw-issues-arrow { opacity: 1; }
+.lbw-ed-issues.lbw-folded { padding-top: 5px; padding-bottom: 5px; }
+.lbw-ed-issues.lbw-folded .lbw-issues { display: none; }
 .lbw-ed-issues-error .lbw-issues-head { color: var(--lbw-danger); }
 .lbw-ed-issues-warn .lbw-issues-head { color: var(--lbw-warn); }
 .lbw-issues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

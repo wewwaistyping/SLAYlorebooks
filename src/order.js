@@ -28,6 +28,12 @@ export function setOrderMode(mode) {
     const p = prefs();
     p.orderMode ??= {};
     p.orderMode[store.name] = mode;
+    // A book whose orders already count down from some number (100, 99, 98, …) keeps that number as its top:
+    // renumbering it from 1000 would move the whole book against the other active lorebooks.
+    p.orderTop ??= {};
+    const seq = mode === 'on' && store.data ? sortEntries(entries(), 'custom') : [];
+    if (seq.length && looksOrdered(seq) && Number.isFinite(Number(seq[0].order))) p.orderTop[store.name] = Number(seq[0].order);
+    else delete p.orderTop[store.name];
     savePrefs();
 }
 /**
@@ -51,9 +57,10 @@ export function orderFollowsPosition() {
     return false;
 }
 
-/** order = 1000, 999, … down the custom order (more than 1000 entries start higher). */
+/** order = 1000, 999, … down the custom order (or from the book's own top, see setOrderMode); never below 0. */
 export function renumberOrders(seq = sortEntries(entries(), 'custom')) {
-    const top = Math.max(1000, seq.length - 1);
+    const own = Number(prefs().orderTop?.[store.name]);
+    const top = Math.max(Number.isFinite(own) && own > 0 ? own : 1000, seq.length - 1);
     seq.forEach((e, i) => setOrder(e, top - i));
 }
 

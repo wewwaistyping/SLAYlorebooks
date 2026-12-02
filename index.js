@@ -508,6 +508,11 @@ function init() {
             else bulk.render();
         },
         onBulkEdit: () => showBulk(true),
+        onToggled: uid => {
+            onChanged(uid);
+            // the open form shows the same entry: its "Включена" tick and its problems follow
+            if (!bulkOpen && list.sel === uid) editor.render();
+        },
         onOrderMode: async on => {
             if (!store.data) return;
             if (on) {

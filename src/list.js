@@ -1,4 +1,4 @@
-import { store, entries } from './store.js';
+import { store, entries, setDisabled } from './store.js';
 import { esc, tokLabel, isSeparator, folderName, positionShort, prefs, savePrefs, plural } from './util.js';
 import { keyWordForm } from './keys.js';
 import { bookIssues, worst } from './check.js';
@@ -33,7 +33,7 @@ function rowHTML(e, { selected, checked, drag }) {
     const flag = lvl ? `<span class="lbw-flag lbw-${lvl}" title="${lvl === 'error' ? tr('Запись не сработает или ключ сломан: открой запись или вкладку «Проверка»') : tr('Есть предупреждение: см. вкладку «Проверка»')}">${lvl === 'error' ? '✖' : '⚠'}</span>` : '';
     return `<div class="lbw-row${selected ? ' lbw-sel' : ''}${checked ? ' lbw-checked' : ''}${e.disable ? ' lbw-dis' : ''}" data-uid="${esc(e.uid)}"${drag ? ' draggable="true"' : ''}>`
         + `<input type="checkbox" class="lbw-cb" aria-label="${tr('Выделить запись')}"${checked ? ' checked' : ''}>`
-        + `<span class="lbw-dot lbw-${dotClass(e)}"></span>`
+        + `<button type="button" tabindex="-1" class="lbw-dot lbw-dot-btn lbw-${dotClass(e)}" title="${e.disable ? tr('Выключена. Нажми, чтобы включить') : tr('Включена. Нажми, чтобы выключить')}" aria-label="${e.disable ? tr('Включить запись') : tr('Выключить запись')}"></button>`
         + `<span class="lbw-row-main"><span class="lbw-row-t">${flag}${esc(e.comment || tr('(без названия)'))}</span>`
         + `<span class="lbw-row-k">${esc(keys)}</span></span>`
         + `<span class="lbw-row-m"><span>${positionShort(e)}</span><span>${tok.n ? tokLabel(tok) : '—'}</span></span></div>`;
@@ -49,7 +49,7 @@ function rowHTML(e, { selected, checked, drag }) {
  *   onOrderMode: (on:boolean) => void,
  * }} hooks
  */
-export function createList(el, { onSelect, onMove, onChecked, onBulkEdit, onOrderMode }) {
+export function createList(el, { onSelect, onMove, onChecked, onBulkEdit, onOrderMode, onToggled = () => {} }) {
     const p = prefs();
     const ui = { filter: 'all', q: '', sort: p.sort || 'custom', sel: null, checked: new Set(), lastCb: null };
     el.innerHTML = `
@@ -339,6 +339,17 @@ export function createList(el, { onSelect, onMove, onChecked, onBulkEdit, onOrde
         if (act === 'bulk-clear') clearChecked();
     });
     $rows.addEventListener('click', ev => {
+        // the coloured dot switches the entry on and off without opening it
+        const dot = ev.target.closest('.lbw-dot-btn');
+        if (dot) {
+            const uid = Number(dot.closest('.lbw-row').dataset.uid);
+            const e = store.data?.entries?.[uid];
+            if (!e) return;
+            setDisabled(e, !e.disable);
+            updateRow(uid);
+            onToggled(uid);
+            return;
+        }
         const cb = ev.target.closest('.lbw-cb');
         if (cb) {
             const uid = Number(cb.closest('.lbw-row').dataset.uid);

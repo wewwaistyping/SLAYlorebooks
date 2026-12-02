@@ -22,6 +22,7 @@ export const store = {
     timer: 0,
     ver: new Map(),      // uid -> edit counter, so an edit made while a save is in flight stays dirty
     errorShown: false,
+    resave: false,       // write the book even though no entry is marked (an outdated copy got into the file)
 };
 
 // Phones: every save uploads the whole book, so wait longer there; leaving a field or the page saves at once.
@@ -51,6 +52,14 @@ async function readBook(name) {
     return ok ? data : null;
 }
 
+// Copies of the open book that were replaced by a newer one. The native settings window keeps the copy it
+// was opened with and saves it whole: such a save must not bring the old book back.
+const retired = new WeakSet();
+function replaceData(next) {
+    if (store.data && store.data !== next) retired.add(store.data);
+    store.data = next;
+}
+
 let openTicket = 0;
 /**
  * reload=true reads the file again even when this book is already open. SillyTavern and other extensions
@@ -71,7 +80,7 @@ export async function openBook(name, { reload = false } = {}) {
             if (mine) fresh.entries[uid] = mine; else delete fresh.entries[uid];
         }
         if (JSON.stringify(fresh) === JSON.stringify(store.data)) return;
-        store.data = fresh;
+        replaceData(fresh);
         emit('external', name);
         if (store.dirty.size) scheduleSave();
         return;
@@ -84,6 +93,7 @@ export async function openBook(name, { reload = false } = {}) {
     }
     store.name = null;
     store.data = null;
+    store.resave = false;
     store.dirty.clear();
     store.ver.clear();
     setState('idle');
@@ -106,6 +116,7 @@ export async function openBook(name, { reload = false } = {}) {
 export function closeBook() {
     store.name = null;
     store.data = null;
+    store.resave = false;
     store.dirty.clear();
     store.ver.clear();
     setState('idle');
@@ -140,8 +151,9 @@ export function scheduleSave(ms = SAVE_DELAY) {
 
 export async function flush() {
     clearTimeout(store.timer);
-    if (!store.name || !store.data || !store.dirty.size) return;
+    if (!store.name || !store.data || !(store.dirty.size || store.resave)) return;
     if (store.saving) { await store.saving; return flush(); }
+    store.resave = false;
     const name = store.name, data = store.data;
     const sent = new Map([...store.dirty].map(u => [u, store.ver.get(u)]));
     setState('saving');
@@ -167,6 +179,7 @@ export async function flush() {
             setState(store.dirty.size ? 'pending' : 'idle');
             if (store.dirty.size) scheduleSave();
         } catch (e) {
+            store.resave = true; // the whole book still has to reach the file
             console.error('[SLAYlorebooks] save failed', e);
             setState('error');
             // One message per outage; the header keeps saying "not saved" while the retries go on.
@@ -182,12 +195,18 @@ export async function flush() {
 /** Someone else (MemoryBooks, native popup on a clone, a script) saved our book: take theirs, keep our unsaved entries. */
 eventSource.on(event_types.WORLDINFO_UPDATED, (name, data) => {
     if (!store.name || name !== store.name || !data || data === store.data) return;
+    if (retired.has(data)) {
+        // an outdated copy was just written to the file: write the current book over it
+        store.resave = true;
+        scheduleSave();
+        return;
+    }
     const next = structuredClone(data);
     for (const uid of store.dirty) {
         const mine = store.data.entries[uid];
         if (mine) next.entries[uid] = mine; else delete next.entries[uid];
     }
-    store.data = next;
+    replaceData(next);
     emit('external', name);
     if (store.dirty.size) scheduleSave();
 });
