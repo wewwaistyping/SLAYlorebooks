@@ -79,8 +79,11 @@
 #WorldInfo.lbw-on #world_popup > hr,
 #WorldInfo.lbw-on .lbw-native-tools,
 #WorldInfo.lbw-on #world_popup_entries_list { display: none !important; }
-#WorldInfo.lbw-on:not(.lbw-show-top) #wiTopBlock { display: none !important; }
-#WorldInfo.lbw-on.lbw-show-top #wiTopBlock { max-height: 38vh; overflow: auto; }
+/* "Active World(s) for all chats" stays in sight: hidden behind a button, people could not find where
+   global lorebooks are switched on. Only the activation settings next to it wait for the button. */
+#WorldInfo.lbw-on:not(.lbw-show-top) #wiTopBlock > :not(#WIMultiSelector) { display: none !important; }
+#WorldInfo.lbw-on #wiTopBlock { max-height: 38vh; overflow: auto; flex: none; }
+#WorldInfo.lbw-on:not(.lbw-show-top) #wiTopBlock { max-height: 24vh; }
 
 /* iPhone, extension off: SillyTavern's iOS-only CSS gives #world_popup the full screen width although it sits
    inside the padded drawer, so the native panel sticks out on the right and pans sideways. */
@@ -133,3 +136,39 @@
 }
 .lbw-hd-sp { width: .9em; height: .9em; margin: 0 .1em .4em -.3em; color: #f9a8d4; flex: none; }
 .lbw-hd-i { font-size: .7em; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; opacity: .9; }
+
+/* The extension's own lorebook list (src/books.js) stands in SillyTavern's toolbar while the panel is on.
+   SillyTavern's drop-down stays in the page, hidden: it is still what everything reads and changes. */
+#lbw-pick { flex: 1; min-width: 0; }
+#WorldInfo:not(.lbw-on) #lbw-pick { display: none; }
+/* while lorebooks are being deleted in a row, SillyTavern's own book buttons wait */
+.lbw-row-busy { pointer-events: none; opacity: .5; }
+#WorldInfo.lbw-on #world_editor_select,
+#WorldInfo.lbw-on #world_editor_select ~ .select2-container { display: none !important; }
+.lbw-pick-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 2.1em;
+    padding: 3px 8px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+    background-color: var(--black30a);
+    color: var(--SmartThemeBodyColor);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.lbw-pick-field[aria-expanded="true"] { border-color: var(--SmartThemeQuoteColor); }
+.lbw-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbw-pick-empty .lbw-pick-name { opacity: .6; }
+.lbw-pick-tag { flex: none; font-size: .72em; line-height: 1.3; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; opacity: .75; }
+.lbw-pick-clear, .lbw-pick-ar { flex: none; font-size: .8em; opacity: .55; }
+.lbw-pick-clear { padding: 4px; border-radius: 4px; }
+.lbw-pick-clear:hover { opacity: 1; }
+.lbw-pick-tag[hidden], .lbw-pick-clear[hidden] { display: none; }
+/* phones: the name gets a line of its own instead of a few letters between the buttons */
+@media screen and (max-width: 600px) {
+    #WorldInfo.lbw-on #lbw-pick { flex: 1 1 100%; order: -1; }
+}

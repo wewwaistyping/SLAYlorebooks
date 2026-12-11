@@ -1,7 +1,10 @@
 import './src/select.js';
-import { world_names, showWorldEditor, createWorldInfoEntry, reloadEditor } from '../../../world-info.js';
+import { world_names, world_info, selected_world_info, worldInfoCache, showWorldEditor, createWorldInfoEntry, reloadEditor, deleteWorldInfo, updateWorldInfoList, getFreeWorldName } from '../../../world-info.js';
 import { extension_settings } from '../../../extensions.js';
-import { saveSettingsDebounced } from '../../../../script.js';
+import { saveSettingsDebounced, getRequestHeaders, eventSource, event_types } from '../../../../script.js';
+import { Popup } from '../../../popup.js';
+import { getSanitizedFilename, checkOverwriteExistingData } from '../../../utils.js';
+import { t as stT } from '../../../i18n.js';
 import { store, onStore, openBook, closeBook, flush, scheduleSave, getEntry, entries, setField, markDirty } from './src/store.js';
 import { createList } from './src/list.js';
 import { createEditor } from './src/editor.js';
@@ -10,6 +13,7 @@ import { checkBook, bookIssues } from './src/check.js';
 import { createCheckPane } from './src/checkpane.js';
 import { insertAfter, inheritSettings, moveEntries, renumberOrders, setOrderMode, looksOrdered, orderFollowsPosition } from './src/order.js';
 import { createBulk } from './src/bulk.js';
+import { createBookPicker, DEFAULT_MEM_PREFIXES } from './src/books.js';
 import { tokenSum, requestTokens, onTokens, forgetQueue } from './src/tokens.js';
 import { esc, tokLabel, isSeparator, plural, prefs, savePrefs, debounce } from './src/util.js';
 import { tr } from './src/i18n.js';
@@ -17,13 +21,18 @@ import { tr } from './src/i18n.js';
 const MODULE = 'lorebookWorkbench';
 const settings = () => (extension_settings[MODULE] ??= { enabled: true });
 
-let slot, host, shadow, root, $wi, list, editor, tester, checkPane, bulk;
+let slot, host, shadow, root, $wi, list, editor, tester, checkPane, bulk, picker;
 let bulkOpen = false;
 let orderHintShown = false;
 let tab = 'list';
 let pendingSelect = null;
 let nativeStale = false;
 let nativeShown = null;
+let massBusy = false;
+let pickRow = null;
+let renameFrom = null;
+let knownNames = new Set();
+let creating = false;
 
 function rootHTML() {
     return `
@@ -37,7 +46,7 @@ function rootHTML() {
         <span class="lbw-save"></span>
         <span class="lbw-sp"></span>
         <button type="button" class="lbw-btn" data-act="new" title="${tr('Новая запись после выбранной, с её настройками позиции и рекурсии')}">${tr('+ Запись')}</button>
-        <button type="button" class="lbw-btn" data-act="top" title="${tr('Показать активные лорбуки и глобальные настройки WI')}"><span class="lbw-long">${tr('Активные и настройки')}</span><span class="lbw-short">⚙ WI</span></button>
+        <button type="button" class="lbw-btn" data-act="top" title="${tr('Показать глобальные настройки WI: глубина сканирования, бюджет и прочее')}"><span class="lbw-long">${tr('Настройки WI')}</span><span class="lbw-short">⚙ WI</span></button>
     </div>
     <div class="lbw-main" data-pane="list">
         <aside class="lbw-list"></aside>
@@ -46,7 +55,8 @@ function rootHTML() {
         <section class="lbw-bulk" hidden></section>
     </div>
     <div class="lbw-test" data-pane="test" hidden></div>
-    <div class="lbw-checkpane" data-pane="check" hidden></div>`;
+    <div class="lbw-checkpane" data-pane="check" hidden></div>
+    <div class="lbw-pm" hidden></div>`;
 }
 
 // ---------- selection & refresh ----------
@@ -214,6 +224,222 @@ async function syncFromNative(reload = false) {
     await openBook(currentNativeBook(), { reload });
 }
 
+/** Selects a lorebook the way SillyTavern's own list does; null closes the open one. */
+function pickNativeBook(name) {
+    const idx = name == null ? -1 : world_names.indexOf(name);
+    if (name != null && idx < 0) { toastr.error(tr('Не получилось открыть лорбук «{0}»', name)); picker?.refresh(); return; }
+    $('#world_editor_select').val(idx < 0 ? '' : String(idx)).trigger('change');
+}
+
+/** What a lorebook is tied to right now, for the list shown before a mass delete. */
+function bookUsedBy(name) {
+    const why = [];
+    try {
+        if (name === store.name) why.push(tr('открыт сейчас'));
+        if (selected_world_info?.includes(name)) why.push(tr('включён для всех чатов'));
+        const ctx = SillyTavern.getContext();
+        if (ctx.chatMetadata?.world_info === name) why.push(tr('привязан к этому чату'));
+        if (ctx.characters?.[ctx.characterId]?.data?.extensions?.world === name) why.push(tr('лорбук этого персонажа'));
+        if (ctx.powerUserSettings?.persona_description_lorebook === name) why.push(tr('лорбук персоны'));
+        const extra = Array.isArray(world_info?.charLore) ? world_info.charLore.filter(cl => cl?.extraBooks?.includes(name)).length : 0;
+        if (extra) why.push(tr('подключён к персонажам: {0}', extra));
+    } catch (e) { console.warn('[SLAYlorebooks] bookUsedBy', e); }
+    return why;
+}
+
+/**
+ * SillyTavern's own deleteWorldInfo() reads the whole settings file from the server after every lorebook to
+ * rebuild its lists (tens of megabytes for a long-time user), which makes deleting fifty books take minutes
+ * and gigabytes on a phone. Its other steps are repeated here and the lists are rebuilt once at the end.
+ * A book tied to the open character or to the persona still goes through SillyTavern's function: untying
+ * those is its business.
+ */
+function needsNativeDelete(name) {
+    try {
+        const pu = SillyTavern.getContext().powerUserSettings;
+        if (!pu) return true; // cannot tell: take the slow, complete way
+        return pu.persona_description_lorebook === name || $('#character_world').val() === name;
+    } catch { return true; }
+}
+
+async function deleteBookFast(name) {
+    if (!world_names.includes(name)) return false;
+    const res = await fetch('/api/worldinfo/delete', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ name }),
+    });
+    if (!res.ok) return false;
+    if (worldInfoCache.has(name)) worldInfoCache.delete(name);
+    const i = selected_world_info.indexOf(name);
+    if (i !== -1) { selected_world_info.splice(i, 1); saveSettingsDebounced(); }
+    return true;
+}
+
+/** The clean-up SillyTavern's delete button does before it deletes: the book leaves the characters' extra books. */
+function dropFromCharLore(name) {
+    if (!Array.isArray(world_info?.charLore)) return;
+    let touched = false;
+    for (let k = world_info.charLore.length - 1; k >= 0; k--) {
+        const cl = world_info.charLore[k];
+        if (!cl?.extraBooks?.includes(name)) continue;
+        const left = cl.extraBooks.filter(b => b !== name);
+        if (left.length) cl.extraBooks = left; else world_info.charLore.splice(k, 1);
+        touched = true;
+    }
+    if (touched) saveSettingsDebounced();
+}
+
+/**
+ * Deletes lorebooks one after another. The panel ignores the book selector while this runs and reads it
+ * once at the end.
+ */
+async function deleteBooks(names, onStep) {
+    const done = [], failed = [];
+    let rebuild = false;
+    massBusy = true;
+    root.classList.add('lbw-busy');
+    pickRow?.classList.add('lbw-row-busy'); // SillyTavern's own book buttons wait too
+    try {
+        await flush();
+        // The open book is on the list: let go of it first. A save sent after its file is gone would create it again.
+        if (store.name && names.includes(store.name)) closeBook();
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            onStep(i, name);
+            try {
+                let ok;
+                if (needsNativeDelete(name)) ok = await deleteWorldInfo(name);
+                else { ok = await deleteBookFast(name); rebuild ||= ok; }
+                // only a book that is really gone leaves the characters' extra books
+                if (ok) dropFromCharLore(name);
+                (ok ? done : failed).push(name);
+            } catch (e) {
+                console.error('[SLAYlorebooks] delete failed', name, e);
+                failed.push(name);
+            }
+        }
+    } finally {
+        // The deleted names leave the list right here, with no request (see rebuildBookOptions)
+        if (rebuild) {
+            try { removeBookNames(done); } catch (e) { console.error('[SLAYlorebooks] list rebuild failed', e); }
+        }
+        // SillyTavern's own editor was not told about any of this: make its book buttons forget what they held
+        nativeShown = null;
+        nativeStale = true;
+        try {
+            if (!currentNativeBook()) await showWorldEditor(null);
+            if (settings().enabled) await syncFromNative(true);
+        } catch (e) { console.error('[SLAYlorebooks] sync after delete failed', e); }
+        // What SillyTavern does after a delete; other extensions may be listening. The panel has just read
+        // the book itself, so it still counts as busy here and does not read it a second time.
+        $('#world_editor_select').trigger('change');
+        massBusy = false;
+        root.classList.remove('lbw-busy');
+        pickRow?.classList.remove('lbw-row-busy');
+        picker?.refresh();
+    }
+    return { done, failed };
+}
+
+/**
+ * What SillyTavern's updateWorldInfoList() does to its two drop-downs, from the list of names already in
+ * memory. Its own way is to ask the server for all settings again, and that answer carries every preset and
+ * theme: tens of megabytes for a long-time user, several seconds of waiting on a phone after each create or
+ * delete. Here the change is known exactly, so the names are corrected in place and nothing is downloaded.
+ */
+function rebuildBookOptions() {
+    const $editor = $('#world_editor_select');
+    const $global = $('#world_info');
+    const editorSelected = String($editor.find(':selected').text());
+    $global.find('option[value!=""]').remove();
+    $editor.find('option[value!=""]').remove();
+    world_names.forEach((item, i) => {
+        const globalOption = new Option(item, String(i));
+        globalOption.selected = selected_world_info.includes(item);
+        const editorOption = new Option(item, String(i));
+        editorOption.selected = editorSelected === item;
+        $global.append(globalOption);
+        $editor.append(editorOption);
+    });
+}
+
+function removeBookNames(names) {
+    for (const name of names) {
+        const i = world_names.indexOf(name);
+        if (i !== -1) world_names.splice(i, 1);
+    }
+    rebuildBookOptions();
+}
+
+/** The new name goes where the server would list it: by file name. */
+function addBookName(name) {
+    const key = n => n + '.json';
+    let pos = world_names.findIndex(n => key(n).localeCompare(key(name)) > 0);
+    if (pos === -1) pos = world_names.length;
+    world_names.splice(pos, 0, name);
+    rebuildBookOptions();
+}
+
+/**
+ * SillyTavern's "Create" button, step for step as in its createNewWorldInfo(): ask for a name, check it
+ * against the existing files, write an empty lorebook, select it. Only the list is not downloaded again.
+ */
+async function createBook() {
+    if (creating) return;
+    creating = true;
+    try {
+        const name = await Popup.show.input(stT`Create a new World Info`, stT`Enter a name for the new file:`, getFreeWorldName());
+        if (!name || typeof name !== 'string') return;
+        const fileName = await getSanitizedFilename(name);
+        const allowed = await checkOverwriteExistingData('World Info', world_names, fileName, { interactive: true, actionName: 'Create', deleteAction: existing => deleteWorldInfo(existing) });
+        if (!allowed) return;
+        await flush();
+        const data = { entries: {} };
+        const res = await fetch('/api/worldinfo/edit', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ name, data }),
+        });
+        if (!res.ok) { toastr.error(tr('Не получилось создать лорбук «{0}»', name)); return; }
+        worldInfoCache.set(name, data);
+        await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);
+        // The server may store the file under a cleaned-up name: then only it knows the real one.
+        if (fileName === name && Array.isArray(world_names)) { if (!world_names.includes(name)) addBookName(name); }
+        else await updateWorldInfoList();
+        const idx = world_names.indexOf(name);
+        if (idx !== -1) $('#world_editor_select').val(String(idx)).trigger('change');
+        else $('#world_editor_select').val('').trigger('change');
+    } catch (e) {
+        console.error('[SLAYlorebooks] create failed', e);
+        toastr.error(tr('Не получилось создать лорбук'));
+    } finally {
+        creating = false;
+    }
+}
+
+/**
+ * SillyTavern rebuilt its lorebook list. A lorebook moved to the other tab by hand is remembered by name:
+ * a rename (old name gone, one new name, right after the rename button) takes the choice along, and a
+ * name that no longer exists loses it, so that a new book with the same name does not inherit it.
+ */
+function onBookListChanged() {
+    const names = new Set(world_names || []);
+    const manual = settings().memManual;
+    if (manual && names.size) {
+        let touched = false;
+        if (renameFrom && !names.has(renameFrom) && typeof manual[renameFrom] === 'boolean') {
+            const fresh = [...names].filter(n => !knownNames.has(n));
+            if (fresh.length === 1) { manual[fresh[0]] = manual[renameFrom]; touched = true; }
+        }
+        for (const n of Object.keys(manual)) if (!names.has(n)) { delete manual[n]; touched = true; }
+        if (touched) saveSettingsDebounced();
+    }
+    if (renameFrom && !names.has(renameFrom)) renameFrom = null;
+    if (names.size) knownNames = names;
+    picker.refresh();
+}
+
 /**
  * On every book switch SillyTavern rebuilds its own entry list, which the extension hides anyway:
  * ~130 ms on a fast PC, around a second on a phone. While the extension is on, skip that render;
@@ -311,6 +537,8 @@ function apply() {
     $('.lbw-hd').toggleClass('lbw-on', on);
     $('#lbw-toggle').toggleClass('lbw-on', on).attr('title', on ? tr('SLAYlorebooks включён. Нажми, чтобы вернуть родной список записей') : tr('Включить SLAYlorebooks'));
     $('#lbw_enabled').prop('checked', on);
+    if (!on) picker?.hide();
+    picker?.refresh();
     if (on) syncFromNative();
     else flush().then(() => {
         const n = currentNativeBook();
@@ -414,6 +642,10 @@ function addSettingsUI() {
                 </label>
                 <small>${tr('То же самое переключает кнопка с книгой рядом с выбором лорбука.')}</small>
                 <hr>
+                <label for="lbw_mem_prefixes">${tr('Приписки для вкладки «Память»')}</label>
+                <input type="text" id="lbw_mem_prefixes" class="text_pole" autocomplete="off" spellcheck="false" placeholder="LTM">
+                <small>${tr('Лорбук попадает в «Память», если в его названии есть одно из этих слов. Несколько через запятую. MemoryBooks по умолчанию пишет LTM. Отдельный лорбук можно перенести вручную: «Выбрать» в списке лорбуков.')}</small>
+                <hr>
                 <label for="lbw_win_size">${tr('Ширина окна на ПК')}</label>
                 <select id="lbw_win_size" class="text_pole">
                     <option value="wide">${tr('Широкое: до 1560 px')}</option>
@@ -431,6 +663,11 @@ function addSettingsUI() {
     </div>`;
     $('#extensions_settings2').append(html);
     $('#lbw_enabled').on('change', function () { setEnabled(!!$(this).prop('checked')); });
+    $('#lbw_mem_prefixes').val(settings().memPrefixes ?? DEFAULT_MEM_PREFIXES).on('input', function () {
+        settings().memPrefixes = String($(this).val());
+        saveSettingsDebounced();
+        picker?.refresh();
+    });
     $('#lbw_win_size').on('change', function () {
         const p = prefs();
         p.winSize = String($(this).val());
@@ -553,6 +790,37 @@ function init() {
     });
     checkPane = createCheckPane(root.querySelector('.lbw-checkpane'), { onOpen: openFromTester });
 
+    // Our book list takes the place of SillyTavern's drop-down in its toolbar; the drop-down itself stays in the
+    // page (hidden while the panel is on) and remains what SillyTavern and other extensions read and change.
+    const pickField = document.createElement('div');
+    pickField.id = 'lbw-pick';
+    document.getElementById('world_editor_select').before(pickField);
+    pickRow = pickField.parentElement;
+    knownNames = new Set(world_names || []);
+    picker = createBookPicker({
+        menu: root.querySelector('.lbw-pm'),
+        field: pickField,
+        cfg: settings,
+        saveCfg: saveSettingsDebounced,
+        getCurrent: currentNativeBook,
+        openBook: pickNativeBook,
+        unsaved: () => (store.name && (store.dirty.size || store.resave) ? store.name : null),
+        flush,
+        deleteBooks,
+        usedBy: bookUsedBy,
+    });
+    // SillyTavern rebuilds the options after a create, rename, import or delete
+    new MutationObserver(debounce(onBookListChanged, 50)).observe(document.getElementById('world_editor_select'), { childList: true });
+    // a rename is "new file, old file deleted": remember which book it started from (see onBookListChanged)
+    // "Create" without downloading all settings afterwards (see rebuildBookOptions)
+    document.getElementById('world_create_button')?.addEventListener('click', ev => {
+        if (!settings().enabled) return;
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        createBook();
+    }, true);
+    document.getElementById('world_popup_name_button')?.addEventListener('click', () => { renameFrom = (settings().enabled && store.name) || currentNativeBook(); }, true);
+
     root.querySelector('.lbw-head').addEventListener('click', ev => {
         const t = ev.target.closest('[data-tab]');
         if (t) { tabTo(t.dataset.tab); return; }
@@ -573,7 +841,7 @@ function init() {
     onStore((kind, payload) => {
         if (kind === 'book') onBookLoaded();
         else if (kind === 'state') { showSaveState(payload); if (payload === 'pending') nativeStale = true; }
-        else if (kind === 'blocked') { $('#world_editor_select').val(world_names.indexOf(payload)); }
+        else if (kind === 'blocked') { $('#world_editor_select').val(world_names.indexOf(payload)); picker.refresh(); }
         else if (kind === 'external') {
             nativeStale = true;
             bookIssues.map = checkBook(entries());
@@ -593,7 +861,21 @@ function init() {
     // switch: this handler runs first and the wrapper takes effect for the native one in the same event.
     // A change that lands on the book already open here means its file was replaced (an import with the same name):
     // read it again instead of keeping the old copy, which the next edit would save over the new file.
-    $('#world_editor_select').on('change', () => { muteNativeBookSwitch(); if (settings().enabled) syncFromNative(true); });
+    $('#world_editor_select').on('change', () => {
+        muteNativeBookSwitch();
+        picker.refresh();
+        // while lorebooks are being deleted in a row the panel waits (see deleteBooks)
+        if (!settings().enabled || massBusy) return;
+        const cur = currentNativeBook();
+        if (cur && renameFrom && cur !== renameFrom && world_names.includes(renameFrom)) renameFrom = null;
+        if (!cur) {
+            // No book is selected. SillyTavern's own handler is muted, so its rename, export, duplicate and
+            // delete buttons would still hold the book it loaded last: tell it that nothing is open.
+            nativeShown = null;
+            showWorldEditor(null).catch(e => console.error('[SLAYlorebooks] native editor reset failed', e));
+        }
+        syncFromNative(true);
+    });
     nativeShown = currentNativeBook();
     muteNativeBookSwitch();
     guardNativeButtons();

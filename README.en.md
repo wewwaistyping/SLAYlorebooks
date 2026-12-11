@@ -28,6 +28,16 @@ SLAYlorebooks is on by default. Open the lorebook panel (the book icon) and pick
 
 ## Features
 
+### Lorebook picker
+
+Replaces SillyTavern's drop-down: search by name and two tabs.
+
+- **"Lorebooks" and "Memory".** Memory lorebooks live on their own tab, grouped by character, newest chat first. By default anything with `LTM` in its name counts as memory (that is how MemoryBooks names its lorebooks).
+- **Your own tags.** In "Extensions → SLAYlorebooks" you can list, comma-separated, the words that send a lorebook to the Memory tab.
+- **By hand.** "Select", tick, "To memory" or "To lorebooks" moves any lorebook to the other tab. Only its place in this list changes; the file and its name stay as they were.
+- **Deleting several lorebooks.** "Select", tick, "Delete…". First you see the list of what will be deleted, with notes (open now, on for all chats, bound to the chat or the character) and a "Download their copies as one archive first" checkbox. Then you type the number of lorebooks, and only after that they are deleted.
+- SillyTavern's field with the lorebooks that are on for all chats is always visible. The other global settings (scan depth, budget and so on) open with the "WI settings" button.
+
 ### List
 
 - **Folders.** An entry whose title starts with `===` becomes a folder header; the entries after it belong to that folder. Folders collapse.
@@ -93,7 +103,7 @@ One pane instead of two: the list, and a tap opens the entry.
 - If someone else saves the lorebook (MemoryBooks, for example), SLAYlorebooks takes their version and lays its own unsaved entries on top.
 - If a save fails, SLAYlorebooks retries and refuses to switch lorebooks until the edits have reached the server.
 
-Deleting an entry cannot be undone; there is no edit history. Export the lorebook before bulk changes.
+Deleting an entry cannot be undone; there is no edit history. Export the lorebook before bulk changes. Deleting lorebooks is permanent too: the "Download their copies as one archive first" checkbox saves them to a zip before they go.
 
 ## Limitations
 

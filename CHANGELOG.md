@@ -1,5 +1,21 @@
 # История версий · Version history
 
+## 0.5.8 — 2026-12-11
+
+- Выбор лорбука: вместо выпадающего списка таверны поиск и две вкладки, "Лорбуки" и "Память". Лорбуки памяти (по умолчанию с `LTM` в названии, как у MemoryBooks) сгруппированы по персонажам, свежий чат сверху.
+- В "Расширения → SLAYlorebooks" можно задать свои приписки для вкладки "Память". Любой лорбук переносится на другую вкладку вручную: "Выбрать", галочки, "В память" или "В лорбуки". Файл и название при этом не меняются.
+- Удаление нескольких лорбуков сразу: "Выбрать", галочки, "Удалить…". Перед удалением показывается список с пометками, где лорбук используется, можно скачать копии одним zip-архивом, и нужно ввести число лорбуков.
+- Поле таверны с лорбуками, включёнными для всех чатов, больше не спрятано за кнопкой и видно всегда. Кнопка теперь называется "Настройки WI" и открывает остальные общие настройки.
+- Кнопка "Create" и удаление нескольких лорбуков больше не ждут, пока таверна заново скачает все настройки с пресетами и темами. На телефоне пауза после создания и удаления пропала.
+- Галочки видны в любой теме и на айфоне: раньше при светлом акцентном цвете темы галочка на iOS была белой на белом.
+- Lorebook picker: search and two tabs, "Lorebooks" and "Memory", replace SillyTavern's drop-down. Memory lorebooks (by default those with `LTM` in the name, as MemoryBooks names them) are grouped by character, newest chat first.
+- "Extensions → SLAYlorebooks" has a field for your own Memory tags. Any lorebook can be moved to the other tab by hand: "Select", tick, "To memory" or "To lorebooks". The file and its name do not change.
+- Deleting several lorebooks at once: "Select", tick, "Delete…". Before deleting you see the list with notes on where each lorebook is used, can download copies as one zip archive, and have to type the number of lorebooks.
+- SillyTavern's field with the lorebooks that are on for all chats is no longer hidden behind a button and is always visible. The button is now called "WI settings" and opens the other global settings.
+
+- The "Create" button and deleting several lorebooks no longer wait for SillyTavern to download all settings, presets and themes included, once more. On a phone the pause after creating and deleting is gone.
+- Ticks are visible in any theme and on an iPhone: with a light theme accent colour the tick on iOS used to be white on white.
+
 ## 0.5.7 — 2026-12-02
 
 - Цветная точка у записи в списке включает и выключает запись одним нажатием.

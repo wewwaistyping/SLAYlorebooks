@@ -84,7 +84,32 @@ lbw-select[aria-expanded="true"] { border-color: var(--lbw-accent); }
 .lbw-menu-item.lbw-on { background: var(--lbw-sel); }
 textarea.lbw-in { resize: vertical; line-height: 1.5; display: block; }
 input[type="number"].lbw-in { font-variant-numeric: tabular-nums; }
-input[type="checkbox"] { accent-color: var(--lbw-accent); width: 1.05em; height: 1.05em; margin: 0; cursor: pointer; }
+/* Checkboxes are drawn here, not by the browser. A native box takes the colour of its tick from the browser:
+   Chrome turns it dark on a light accent, iOS keeps it white, and with a pale theme accent the tick was white
+   on white. Here a ticked box is filled with the accent and the tick is a hole in it, so the panel behind
+   shows through: readable in any theme, the same in every browser. */
+input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    box-sizing: border-box;
+    flex: none;
+    width: 1.05em;
+    height: 1.05em;
+    margin: 0;
+    padding: 0;
+    border: 1.5px solid color-mix(in srgb, var(--lbw-fg) 60%, transparent);
+    border-radius: 3px;
+    background: transparent;
+    vertical-align: middle;
+    cursor: pointer;
+}
+input[type="checkbox"]:checked {
+    border: 0;
+    background: var(--lbw-accent);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M0 0h16v16H0zM3.2 8.3l1.4-1.4 2.2 2.2 4.6-4.6 1.4 1.4-6 6z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M0 0h16v16H0zM3.2 8.3l1.4-1.4 2.2 2.2 4.6-4.6 1.4 1.4-6 6z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .lbw-btn {
     color: var(--lbw-fg);
     background-color: var(--SmartThemeBlurTintColor);
@@ -435,3 +460,52 @@ button { font: inherit; color: inherit; }
 .lbw-res-off { opacity: .7; }
 .lbw-res-off .lbw-res-main > .lbw-muted { color: var(--lbw-warn); }
 .lbw-test-src { margin-top: -3px; }
+
+/* ---------- lorebook list (src/books.js) ---------- */
+.lbw-pm {
+    position: absolute;
+    top: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - 6px);
+    border: 1px solid var(--lbw-line);
+    border-top: 0;
+    border-radius: 0 0 8px 8px;
+    background: var(--lbw-solid);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .45);
+}
+.lbw-pm-top { flex: none; display: flex; gap: 6px; padding: 6px; border-bottom: 1px solid var(--lbw-line); }
+.lbw-pm-search { flex: 1; min-width: 0; }
+.lbw-pm-pick.lbw-on { border-color: var(--lbw-accent); color: var(--lbw-accent); filter: none; }
+.lbw-pm-tabs { flex: none; display: flex; border-bottom: 1px solid var(--lbw-line); }
+.lbw-pm-tabs button { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--lbw-muted); padding: 7px 6px; cursor: pointer; }
+.lbw-pm-tabs button.lbw-on { color: var(--lbw-fg); border-bottom-color: var(--lbw-accent); }
+.lbw-pm-list { flex: 1; min-height: 3em; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; }
+.lbw-pm-list, .lbw-pm-foot, .lbw-pm-confirm ul { scrollbar-width: thin; scrollbar-color: var(--lbw-line) transparent; }
+.lbw-pm-row, .lbw-pm-grp { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; }
+.lbw-pm-row:hover, .lbw-pm-grp:hover { background: var(--lbw-hover); }
+.lbw-pm-row.lbw-cur { background: var(--lbw-sel); box-shadow: inset 3px 0 0 var(--lbw-accent); }
+.lbw-pm-row.lbw-pm-in { padding-left: 30px; }
+.lbw-pm-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: 0; padding: 7px 0; text-align: left; cursor: pointer; }
+.lbw-pm-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbw-pm-grp .lbw-pm-nm { font-weight: 600; }
+.lbw-pm-arrow { flex: none; width: .9em; color: var(--lbw-muted); }
+.lbw-pm .lbw-cnt { color: var(--lbw-muted); font-size: .85em; }
+.lbw-pm-row input, .lbw-pm-grp input { flex: none; }
+.lbw-pm-empty { padding: 14px 12px; color: var(--lbw-muted); }
+.lbw-pm-foot { flex: none; max-height: 62%; overflow-y: auto; border-top: 1px solid var(--lbw-line); }
+.lbw-pm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; }
+.lbw-pm .lbw-btn:disabled, .lbw-pm .lbw-link:disabled, .lbw-pm-tabs button:disabled { opacity: .4; cursor: default; }
+.lbw-pm-danger { border-color: color-mix(in srgb, var(--lbw-danger) 60%, transparent); color: var(--lbw-danger); filter: none; }
+.lbw-pm-danger:hover:not(:disabled) { border-color: var(--lbw-danger); }
+.lbw-pm-confirm { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; background: color-mix(in srgb, var(--lbw-danger) 8%, transparent); }
+.lbw-pm-confirm > b { padding: 0 10px; color: var(--lbw-danger); }
+.lbw-pm-confirm ul { margin: 0; padding: 0 10px 0 28px; max-height: 9.5em; overflow-y: auto; overflow-wrap: anywhere; }
+.lbw-pm-warn span { color: var(--lbw-warn); }
+.lbw-pm-keep, .lbw-pm-type { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 10px; cursor: pointer; }
+.lbw-pm-num { width: 5em; }
+.lbw-pm-err { padding: 0 10px; color: var(--lbw-danger); }
+.lbw-pm-busy { color: var(--lbw-muted); }
+/* while lorebooks are being deleted nothing else in the panel may be touched */
+.lbw-app.lbw-busy > :not(.lbw-pm) { pointer-events: none; opacity: .5; }
