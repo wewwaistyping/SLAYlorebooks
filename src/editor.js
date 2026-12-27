@@ -6,7 +6,7 @@ import {
     deleteWIOriginalDataValue,
     world_info_recursive,
 } from '../../../../world-info.js';
-import { store, entries, getEntry, val, setField, setMode, setDisabled, setPosition, markDirty, fillMissing, flush } from './store.js';
+import { store, entries, getEntry, val, setField, setMode, setDisabled, setPosition, markDirty, fillMissing, flush, unsaved, stillSame } from './store.js';
 import { esc, plural, isSeparator, folderName, POSITIONS, positionValue, prefs, savePrefs, debounce } from './util.js';
 import { keyChipInner, keyWordForm, entryMatches, buildKey, guessKeyType, typesForWord, canAutoRegex } from './keys.js';
 import { mountBuilder } from './builder.js';
@@ -15,6 +15,7 @@ import { askTarget, transferEntries } from './transfer.js';
 import { keyIssueFor, issuesFor } from './check.js';
 import { folderLayout } from './sort.js';
 import { countNow } from './tokens.js';
+import { listFilter, filterItems } from './charfilter.js';
 import { tr } from './i18n.js';
 
 // ---------- MemoryBooks: "regenerate this entry" ----------
@@ -111,7 +112,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
     const countTokens = debounce(async (text, target) => {
         try {
             const n = await countNow(text || '');
-            if (target.isConnected) target.textContent = `${n} ${tr('ток.')}`;
+            if (n !== null && target.isConnected) target.textContent = `${n} ${tr('ток.')}`;
         } catch { /* tokenizer unavailable */ }
     }, 700);
 
@@ -252,7 +253,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
             </div>
             ${Number(e.position) === 7 ? `<label class="lbw-outlet">${tr('Имя слота (outlet)')}<input class="lbw-in" data-f="outletName" value="${esc(e.outletName || '')}"></label>` : ''}
             <section class="lbw-sec lbw-sec-keys${folded('key') ? ' lbw-folded' : ''}" data-kind="key">
-                <div class="lbw-sec-h">${foldBtnHTML('key', tr('Ключи'))} <span class="lbw-cnt">${(e.key || []).length}</span><span class="lbw-sp"></span>
+                <div class="lbw-sec-h">${foldBtnHTML('key', tr('Ключи'))} <span class="lbw-cnt">${Array.isArray(e.key) ? e.key.length : 0}</span><span class="lbw-sp"></span>
                     ${rxBtnHTML(e, 'key')}
                     <button type="button" class="lbw-tgl${p.raw ? ' lbw-on' : ''}" data-act="raw" title="${tr('Показывать ключи как они записаны в файле')}">regex</button>
                     <button type="button" class="lbw-tgl${builderOpen ? ' lbw-on' : ''}" data-act="builder">${tr('Конструктор')}</button>
@@ -469,6 +470,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
 
     function startChipEdit(chip) {
         const e = getEntry(uid);
+        const eUid = uid;
         const kind = chip.closest('.lbw-keys').dataset.kind;
         const i = Number(chip.dataset.i);
         const old = e[kind][i];
@@ -482,12 +484,21 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         const commit = save => {
             if (done) return;
             done = true;
-            if (!save) { rerenderKeys(e, kind); return; }
+            // The book may have been re-read while the field was open (another extension saved it): the entry
+            // is then a new object, and an edit written into the old one would be shown and never saved.
+            const cur = getEntry(eUid);
+            if (!cur || !Array.isArray(cur[kind])) return;
+            const here = uid === eUid;
+            const at = cur[kind][i] === old ? i : cur[kind].indexOf(old);
+            // Not saved, the key is no longer there, or nothing was typed: leave the key as it is. (A plain key
+            // with a comma in it, from an imported book, must not fall apart just because it was clicked.)
+            if (!save || at < 0 || input.value === old) { if (here) rerenderKeys(cur, kind); return; }
             const next = splitKeywordsAndRegexes(input.value);
-            const arr = [...e[kind]];
-            arr.splice(i, 1, ...next);
-            if (JSON.stringify(arr) === JSON.stringify(e[kind])) rerenderKeys(e, kind);
-            else setKeys(e, kind, arr);
+            const arr = [...cur[kind]];
+            arr.splice(at, 1, ...next);
+            if (JSON.stringify(arr) === JSON.stringify(cur[kind])) { if (here) rerenderKeys(cur, kind); }
+            else if (here) setKeys(cur, kind, arr);
+            else { setField(cur, kind, arr); onChanged(cur.uid); }
         };
         input.addEventListener('keydown', ev => {
             if (ev.key === 'Enter') { ev.preventDefault(); commit(true); }
@@ -681,10 +692,11 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
     }
 
     async function transfer(e) {
+        const same = stillSame([e.uid]);
         const pick = await askTarget(1);
         if (!pick) return;
         const next = pick.move ? neighbourOf(e.uid) : e.uid;
-        if (await transferEntries([e.uid], pick.target, { move: pick.move })) onStructure(next);
+        if (await transferEntries(same(), pick.target, { move: pick.move })) onStructure(next);
     }
 
     function duplicate(e) {
@@ -699,8 +711,18 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
 
     async function remove(e) {
         const next = neighbourOf(e.uid);
-        const ok = await deleteWorldInfoEntry(store.data, e.uid);
+        const book = store.name, data = store.data;
+        const ok = await deleteWorldInfoEntry(data, e.uid);
         if (!ok) return;
+        if (store.name !== book || !store.data) return; // another lorebook is open by now
+        // The book was re-read while the question was on screen (another extension saved it): SillyTavern
+        // removed the entry from the copy it was given, the current one still has it.
+        if (store.data !== data) {
+            const cur = getEntry(e.uid);
+            // gone already, or the number now belongs to another entry: nothing here to delete
+            if (!cur || cur.comment !== e.comment || cur.content !== e.content) { onStructure(next); return; }
+            delete store.data.entries[e.uid];
+        }
         deleteWIOriginalDataValue(store.data, e.uid);
         markDirty(e.uid);
         onStructure(next);
@@ -718,7 +740,7 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         if (!kind || !stmbReady()) return;
         // MemoryBooks reads the saved lorebook: write pending edits first
         await flush();
-        if (store.dirty.size) { toastr.warning(tr('Сначала дождись сохранения лорбука.')); return; }
+        if (unsaved()) { toastr.warning(tr('Сначала дождись сохранения лорбука.')); return; }
         // Its handler wants its own button in the page (ours lives in a shadow root): a hidden stand-in carries the click.
         const proxy = document.createElement('button');
         proxy.type = 'button';
@@ -747,13 +769,27 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         // put the entry back exactly as it was, so the file does not gain empty fields.
         const untouched = structuredClone(e);
         fillMissing(e);
+        // ST 1.20's form reads the character filter only as a list: one still in the old shape would show as
+        // empty, and the first change to it would drop what was there. Hand it over the way ST converts it.
+        if (listFilter && e.characterFilter && !Array.isArray(e.characterFilter)) e.characterFilter = filterItems(e.characterFilter);
         // ST's form normalises on render (an empty character filter is dropped) and may save through its own
         // path meanwhile; compare meanings, not bytes, to tell a real edit from that noise.
         const norm = x => {
             const c = structuredClone(x);
             fillMissing(c);
             const cf = c.characterFilter;
-            if (cf && !cf.isExclude && !(cf.names || []).length && !(cf.tags || []).length) delete c.characterFilter;
+            if (listFilter) {
+                // Both shapes as one list, so a filter that was only converted does not count as an edit.
+                const items = filterItems(cf);
+                if (items.length) c.characterFilter = items; else delete c.characterFilter;
+            } else if (cf && !cf.isExclude && !(cf.names || []).length && !(cf.tags || []).length) delete c.characterFilter;
+            // ST 1.20's form also rewrites a few fields to another spelling of the same value the moment it is
+            // drawn (no timer: null -> 0, "off": 0 -> false, a role outside @D: 0 -> null, the memo flag).
+            for (const f of ['sticky', 'cooldown', 'delay']) if (!c[f]) c[f] = 0;
+            if (!c.delayUntilRecursion) c.delayUntilRecursion = false;
+            if (Number(c.position) !== 4) c.role = null;
+            delete c.addMemo;
+            delete c.selective;
             return JSON.stringify(c);
         };
         const before = norm(untouched);
@@ -772,6 +808,14 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
         }, 30);
         await shown;
         unhook();
+        // The form has no control for these two; it only switches them on when it is drawn. An entry whose
+        // secondary keys were off (selective: false) would silently get them back on.
+        const sameSecondary = JSON.stringify(e.keysecondary ?? []) === JSON.stringify(untouched.keysecondary ?? []);
+        for (const f of ['selective', 'addMemo']) {
+            // secondary keys changed in the window: then they are meant to work, as when they are added in the panel
+            if (f === 'selective' && !sameSecondary) continue;
+            if (untouched[f] !== undefined && e[f] !== untouched[f]) e[f] = untouched[f];
+        }
         if (store.name !== book || !store.data) return; // another lorebook is open by now
         const cur = store.data.entries?.[e.uid];
         if (cur === e) {
@@ -789,6 +833,13 @@ export function createEditor(el, { onChanged, onSelect, onStructure, onReordered
     return {
         render,
         patchPlace,
+        /** The keys changed from outside while a field of the form has the cursor. */
+        refreshKeys() {
+            const e = getEntry(uid);
+            if (!e || el.querySelector('.lbw-kc-edit')) return; // a key being edited redraws the list when it is done
+            for (const kind of ['key', 'keysecondary']) rerenderKeys(e, kind);
+            refreshIssues();
+        },
         get uid() { return uid; },
         focusTitle: () => el.querySelector('.lbw-title')?.focus(),
     };

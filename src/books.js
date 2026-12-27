@@ -200,6 +200,7 @@ export function createBookPicker(d) {
     let pick = false;
     let step = 0;          // 0 list · 1 "these will be deleted" · 2 type the number
     let keep = true;       // save copies first
+    let packed = false;    // the archive was handed to the browser on the way to step 2
     let typed = '';
     let busy = '';         // a line of progress while copies are packed or books are deleted
     let error = '';
@@ -360,6 +361,7 @@ export function createBookPicker(d) {
                 h += `<label class="lbw-pm-keep"><input type="checkbox" data-keep${keep ? ' checked' : ''}> ${tr('Сначала скачать их копии одним архивом')}</label>`
                     + `<div class="lbw-pm-bar"><button type="button" class="lbw-btn" data-pa="cancel">${tr('Отмена')}</button><span class="lbw-sp"></span><button type="button" class="lbw-btn lbw-pm-danger" data-pa="del2">${tr('Дальше')}</button></div>`;
             } else {
+                if (packed) h += `<div class="lbw-pm-sent">${tr('Архив с копиями отправлен на скачивание. Проверь, что файл сохранился, и только потом удаляй.')}</div>`;
                 h += `<label class="lbw-pm-type">${tr('Вернуть будет нельзя. Чтобы удалить, введи число {0}:', n)} <input type="text" class="lbw-in lbw-pm-num" inputmode="numeric" autocomplete="off" value="${esc(typed)}"></label>`
                     + `<div class="lbw-pm-bar"><button type="button" class="lbw-btn" data-pa="cancel">${tr('Отмена')}</button><span class="lbw-sp"></span><button type="button" class="lbw-btn lbw-pm-danger" data-pa="del3"${typed.trim() === String(n) ? '' : ' disabled'}>${tr('Удалить {0}', n)}</button></div>`;
             }
@@ -468,6 +470,7 @@ export function createBookPicker(d) {
     async function toStep2() {
         error = '';
         if (keep && !(await packCopies())) { render(); return; }
+        packed = keep;
         step = 2;
         typed = '';
         render();

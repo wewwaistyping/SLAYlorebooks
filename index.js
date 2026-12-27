@@ -1,22 +1,24 @@
 import './src/select.js';
 import { world_names, world_info, selected_world_info, worldInfoCache, showWorldEditor, createWorldInfoEntry, reloadEditor, deleteWorldInfo, updateWorldInfoList, getFreeWorldName } from '../../../world-info.js';
-import { extension_settings } from '../../../extensions.js';
-import { saveSettingsDebounced, getRequestHeaders, eventSource, event_types } from '../../../../script.js';
+import { extension_settings, extensionNames } from '../../../extensions.js';
+import { saveSettingsDebounced, getRequestHeaders, eventSource, event_types, displayVersion } from '../../../../script.js';
 import { Popup } from '../../../popup.js';
 import { getSanitizedFilename, checkOverwriteExistingData } from '../../../utils.js';
 import { t as stT } from '../../../i18n.js';
-import { store, onStore, openBook, closeBook, flush, scheduleSave, getEntry, entries, setField, markDirty } from './src/store.js';
+import { store, onStore, openBook, closeBook, flush, unsaved, writingClosed, settled, scheduleSave, getEntry, entries, setField, markDirty, toCache } from './src/store.js';
 import { createList } from './src/list.js';
 import { createEditor } from './src/editor.js';
 import { createTester } from './src/tester.js';
 import { checkBook, bookIssues } from './src/check.js';
 import { createCheckPane } from './src/checkpane.js';
-import { insertAfter, inheritSettings, moveEntries, renumberOrders, setOrderMode, looksOrdered, orderFollowsPosition } from './src/order.js';
+import { insertAfter, inheritSettings, moveEntries, renumberOrders, setOrderMode, looksOrdered, orderFollowsPosition, recheckOrderMode } from './src/order.js';
 import { createBulk } from './src/bulk.js';
 import { createBookPicker, DEFAULT_MEM_PREFIXES } from './src/books.js';
 import { tokenSum, requestTokens, onTokens, forgetQueue } from './src/tokens.js';
 import { esc, tokLabel, isSeparator, plural, prefs, savePrefs, debounce } from './src/util.js';
 import { tr } from './src/i18n.js';
+import { note, noteError, setJournal, report } from './src/journal.js';
+import manifest from './manifest.json';
 
 const MODULE = 'lorebookWorkbench';
 const settings = () => (extension_settings[MODULE] ??= { enabled: true });
@@ -28,6 +30,8 @@ let tab = 'list';
 let pendingSelect = null;
 let nativeStale = false;
 let nativeShown = null;
+/** The extension's own handler of the native lorebook list; never muted (see muteNativeBookSwitch). */
+let onNativeChange = null;
 let massBusy = false;
 let pickRow = null;
 let renameFrom = null;
@@ -140,8 +144,65 @@ function showSaveState(s) {
     el.className = 'lbw-save ' + c;
 }
 
+let externalPending = false;
+let renumbered = [];
+function orderModeCheck() {
+    if (!recheckOrderMode()) return;
+    toastr.info(tr('В «{0}» order записей больше не идёт подряд, поэтому «order по месту в списке» выключен. Включить обратно можно галочкой над списком.', store.name), '', { timeOut: 10000 });
+}
+const panelShown = () => $wi.hasClass('openDrawer') && !slot.hidden;
+/** The open book was changed by someone else (the store already holds the merged copy): show it. */
+function drawExternal() {
+    externalPending = false;
+    for (const m of renumbered) list.renumber(m.from, m.to);
+    orderModeCheck();
+    bookIssues.map = store.data ? checkBook(entries()) : new Map();
+    updateBadge();
+    list.render();
+    updateStats();
+    // The entry open in the form got another uid (see mergeMine in store.js): the form must follow it at once,
+    // or the next keystroke would land in the entry that now holds the old uid.
+    let now = editor.uid;
+    for (const m of renumbered) if (now != null && Number(now) === m.from) now = m.to;
+    const moved = now !== editor.uid;
+    renumbered = [];
+    if (moved && getEntry(now)) { select(now); if (bulkOpen) bulk.render(); return; }
+    // Someone is typing in the form: leave it. A focused button (say, the one that asked MemoryBooks
+    // to rewrite this entry) is no reason to keep showing the old text.
+    const ed = root.querySelector('.lbw-editor');
+    const act = shadow.activeElement;
+    const typing = ed.contains(act) && act.matches('input:not([type="checkbox"]), textarea');
+    if (!typing) editor.render();
+    else {
+        // the keys may have changed too, and a chip's cross removes the key by its place in the list
+        editor.refreshKeys();
+    }
+    if (typing && act.dataset.f) {
+        // The cursor is in the title or the text, and the other writer changed this very entry. Everything typed
+        // is already in the book (these fields write on every keystroke), so the form can be redrawn; left as it
+        // is, the next keystroke would put the old text back over the new one. The cursor stays where it was.
+        const e = getEntry(editor.uid);
+        const shows = f => ed.querySelector(`[data-f="${f}"]`)?.value;
+        const same = f => shows(f) === undefined || shows(f) === String(e[f] ?? '').replace(/\r\n?/g, '\n');
+        if (e && !(same('comment') && same('content'))) {
+            const f = act.dataset.f, at = act.selectionStart, top = act.scrollTop;
+            editor.render();
+            const again = ed.querySelector(`[data-f="${f}"]`);
+            if (again) {
+                again.focus({ preventScroll: true });
+                try { const p = Math.min(at ?? again.value.length, again.value.length); again.setSelectionRange(p, p); } catch { /* number fields have no caret */ }
+                again.scrollTop = top;
+            }
+        }
+    }
+    if (bulkOpen) bulk.render();
+}
+
 function onBookLoaded() {
+    externalPending = false;
+    renumbered = [];
     if (bulkOpen) showBulk(false);
+    orderModeCheck();
     bookIssues.map = store.data ? checkBook(entries()) : new Map();
     updateBadge();
     list.resetForBook();
@@ -151,7 +212,7 @@ function onBookLoaded() {
     forgetQueue();
     // top of the list first: those are the rows on screen
     if (store.data) requestTokens(list.visibleOrder().map(e => e.content));
-    if (!store.data) { editor.render(null); return; }
+    if (!store.data) { editor.render(null); if (tab === 'test') tester.run(); return; }
     const want = pendingSelect ?? prefs().lastUid[store.name];
     pendingSelect = null;
     const first = list.visibleOrder()[0];
@@ -239,7 +300,10 @@ function bookUsedBy(name) {
         if (selected_world_info?.includes(name)) why.push(tr('включён для всех чатов'));
         const ctx = SillyTavern.getContext();
         if (ctx.chatMetadata?.world_info === name) why.push(tr('привязан к этому чату'));
-        if (ctx.characters?.[ctx.characterId]?.data?.extensions?.world === name) why.push(tr('лорбук этого персонажа'));
+        const open = ctx.characters?.[ctx.characterId];
+        if (open?.data?.extensions?.world === name) why.push(tr('лорбук этого персонажа'));
+        const owners = (ctx.characters || []).filter(c => c !== open && c?.data?.extensions?.world === name).length;
+        if (owners) why.push(tr('основной лорбук у персонажей: {0}', owners));
         if (ctx.powerUserSettings?.persona_description_lorebook === name) why.push(tr('лорбук персоны'));
         const extra = Array.isArray(world_info?.charLore) ? world_info.charLore.filter(cl => cl?.extraBooks?.includes(name)).length : 0;
         if (extra) why.push(tr('подключён к персонажам: {0}', extra));
@@ -309,10 +373,11 @@ async function deleteBooks(names, onStep) {
             onStep(i, name);
             try {
                 let ok;
+                await settled(name); // a write still on its way would bring the file back
                 if (needsNativeDelete(name)) ok = await deleteWorldInfo(name);
                 else { ok = await deleteBookFast(name); rebuild ||= ok; }
                 // only a book that is really gone leaves the characters' extra books
-                if (ok) dropFromCharLore(name);
+                if (ok) { dropFromCharLore(name); note('delbook', name); }
                 (ok ? done : failed).push(name);
             } catch (e) {
                 console.error('[SLAYlorebooks] delete failed', name, e);
@@ -392,7 +457,10 @@ async function createBook() {
         const name = await Popup.show.input(stT`Create a new World Info`, stT`Enter a name for the new file:`, getFreeWorldName());
         if (!name || typeof name !== 'string') return;
         const fileName = await getSanitizedFilename(name);
-        const allowed = await checkOverwriteExistingData('World Info', world_names, fileName, { interactive: true, actionName: 'Create', deleteAction: existing => deleteWorldInfo(existing) });
+        await settled(name);
+        // The file is written under the name as typed, and the clean-up above also drops a space or a dot at the
+        // end ("World " and "World" are two files): ask about the one that would really be overwritten.
+        const allowed = await checkOverwriteExistingData('World Info', world_names, world_names.includes(name) ? name : fileName, { interactive: true, actionName: 'Create', deleteAction: existing => deleteWorldInfo(existing) });
         if (!allowed) return;
         await flush();
         const data = { entries: {} };
@@ -402,6 +470,7 @@ async function createBook() {
             body: JSON.stringify({ name, data }),
         });
         if (!res.ok) { toastr.error(tr('Не получилось создать лорбук «{0}»', name)); return; }
+        note('newbook', name);
         worldInfoCache.set(name, data);
         await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);
         // The server may store the file under a cleaned-up name: then only it knows the real one.
@@ -435,6 +504,25 @@ function onBookListChanged() {
         for (const n of Object.keys(manual)) if (!names.has(n)) { delete manual[n]; touched = true; }
         if (touched) saveSettingsDebounced();
     }
+    // What the browser remembers per lorebook (folded folders, the last entry, "order follows the list") goes by
+    // name too. A name that has just left the list takes it along: otherwise a new lorebook created or imported
+    // under that name later would inherit it, and "order follows the list" would renumber it at the first drag.
+    if (names.size) {
+        const p = prefs();
+        const gone = [...knownNames].filter(n => !names.has(n));
+        const fresh = [...names].filter(n => !knownNames.has(n));
+        const heir = renameFrom && gone.includes(renameFrom) && fresh.length === 1 ? fresh[0] : null;
+        let cut = false;
+        for (const n of gone) {
+            for (const k of ['collapsed', 'lastUid', 'orderMode', 'orderTop']) {
+                if (p[k][n] === undefined) continue;
+                if (heir && n === renameFrom) p[k][heir] = p[k][n];
+                delete p[k][n];
+                cut = true;
+            }
+        }
+        if (cut) savePrefs();
+    }
     if (renameFrom && !names.has(renameFrom)) renameFrom = null;
     if (names.size) knownNames = names;
     picker.refresh();
@@ -449,7 +537,8 @@ function muteNativeBookSwitch() {
     const el = document.getElementById('world_editor_select');
     const handlers = $._data(el, 'events')?.change || [];
     for (const h of handlers) {
-        if (h.lbwWrapped || !String(h.handler).includes('showWorldEditor')) continue;
+        // The extension's own handler calls showWorldEditor too: it is told apart by identity, not by its text.
+        if (h.lbwWrapped || h.handler === onNativeChange || !String(h.handler).includes('showWorldEditor')) continue;
         const orig = h.handler;
         h.handler = function (...args) {
             if (settings().enabled) return;
@@ -466,14 +555,31 @@ function guardNativeButtons() {
         const btn = document.getElementById(id);
         if (!btn) continue;
         btn.addEventListener('click', async ev => {
-            if (!settings().enabled || ev.lbwPass || !store.name) return;
-            if (nativeShown === store.name && !store.dirty.size && !nativeStale) return;
+            if (!settings().enabled || ev.lbwPass) return;
+            // The lorebook picked in the list, even if its file is still being read: until then store.name is
+            // empty, and SillyTavern's own handler would act on the book it rendered last, a different one.
+            const want = currentNativeBook();
+            if (!want) return;
+            if (nativeShown === want && store.name === want && !unsaved() && !nativeStale) return;
+            note('native', want, { a: id.replace('world_', '') });
             ev.stopImmediatePropagation();
             ev.preventDefault();
-            await flush();
-            await showWorldEditor(store.name);
-            nativeShown = store.name;
-            nativeStale = false;
+            // SillyTavern's rename writes the book it has drawn under the new name and deletes the old file: a memory
+            // that arrives while the list is being drawn must be in it, so then it is drawn once more.
+            for (let i = 0; i < 3; i++) {
+                await flush();
+                if (store.name !== want) await openBook(want);
+                if (currentNativeBook() !== want) return; // another one was picked meanwhile, or this one could not be left unsaved
+                nativeStale = false;
+                // SillyTavern's rename, copy and export take the book from its cache: it must be the one shown here.
+                // A file this panel cannot read is left to SillyTavern: at least it can be deleted from here.
+                if (store.name === want) toCache(want, store.data);
+                const drawn = showWorldEditor(want).catch(e => console.error('[SLAYlorebooks] native editor failed', e));
+                // On a broken file SillyTavern's list never finishes drawing, but its buttons are ready by then
+                await (store.name === want ? drawn : Promise.race([drawn, new Promise(r => setTimeout(r, 1000))]));
+                nativeShown = want;
+                if (!nativeStale) break;
+            }
             const again = new MouseEvent('click', { bubbles: true, cancelable: true });
             again.lbwPass = true;
             btn.dispatchEvent(again);
@@ -542,8 +648,10 @@ function apply() {
     if (on) syncFromNative();
     else flush().then(() => {
         const n = currentNativeBook();
+        // SillyTavern draws its list from its cache, which may still hold an older copy than the one shown here
+        if (store.name && store.data) toCache(store.name, store.data);
         // Let go of the book once it is saved, so a later retry can never overwrite native edits.
-        if (!store.dirty.size) closeBook();
+        if (!unsaved()) closeBook();
         else toastr.warning(tr('SLAYlorebooks: правки ещё не сохранены, попробую ещё раз через 5 секунд'));
         if (n) { reloadEditor(n, true); if (wasOn) showInNative(n, openHere); }
     });
@@ -551,6 +659,7 @@ function apply() {
 
 function setEnabled(on) {
     settings().enabled = on;
+    note('switch', null, { a: on });
     saveSettingsDebounced();
     apply();
 }
@@ -627,6 +736,12 @@ function initWinEdges() {
     }
 }
 
+function reportHead() {
+    const off = extension_settings.disabledExtensions || [];
+    const others = (extensionNames || []).filter(n => n.startsWith('third-party/') && !off.includes(n)).map(n => n.slice(12)).filter(n => n !== 'SLAYlorebooks');
+    return [`SLAYlorebooks ${manifest.version} · ${displayVersion}`, `${tr('Другие расширения')}: ${others.join(', ') || '-'}`];
+}
+
 function addSettingsUI() {
     const html = `
     <div class="lbw-settings">
@@ -658,6 +773,19 @@ function addSettingsUI() {
                 </label>
                 <div id="lbw_win_reset" class="menu_button menu_button_icon" role="button" tabindex="0">${tr('Сбросить размер окна')}</div>
                 <small>${tr('Если потянуть окно, запоминается эта ширина. Сброс возвращает размер из списка.')}</small>
+                <hr>
+                <label>${tr('Если что-то сломалось')}</label>
+                <div id="lbw_report" class="menu_button menu_button_icon" role="button" tabindex="0">${tr('Показать отчёт')}</div>
+                <textarea id="lbw_report_text" class="text_pole textarea_compact" rows="12" readonly spellcheck="false" hidden></textarea>
+                <div id="lbw_report_out" class="flex-container" hidden>
+                    <div id="lbw_report_copy" class="menu_button menu_button_icon" role="button" tabindex="0">${tr('Скопировать отчёт')}</div>
+                    <div id="lbw_report_save" class="menu_button menu_button_icon" role="button" tabindex="0">${tr('Скачать отчёт')}</div>
+                </div>
+                <label class="checkbox_label" for="lbw_journal">
+                    <input type="checkbox" id="lbw_journal">
+                    <span>${tr('Вести журнал действий')}</span>
+                </label>
+                <small>${tr('В отчёте 200 последних действий с лорбуками за этот заход в таверну и за прошлый. Текстов, ключей и названий там нет, только номера и размеры. Ещё там версии, браузер и список других расширений. Отчёт лежит в этом браузере и сам никуда не отправляется: скопируй или скачай его и пришли автору.')}</small>
             </div>
         </div>
     </div>`;
@@ -680,6 +808,43 @@ function addSettingsUI() {
         savePrefs();
         applyWinWidth();
     });
+    const $report = $('#lbw_report_text'), $out = $('#lbw_report_out');
+    const showReport = show => {
+        if (show) $report.val(report(reportHead()));
+        $report.add($out).prop('hidden', !show).toggle(show);
+        $('#lbw_report').text(show ? tr('Спрятать отчёт') : tr('Показать отчёт'));
+        if (show) $report[0].scrollTop = $report[0].scrollHeight;
+    };
+    showReport(false);
+    $('#lbw_report').on('click', () => showReport($report.prop('hidden')));
+    $('#lbw_report_save').on('click', () => {
+        const d = new Date(), two = n => String(n).padStart(2, '0');
+        const url = URL.createObjectURL(new Blob(['\ufeff' + $report.val()], { type: 'text/plain;charset=utf-8' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `SLAYlorebooks-report-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.txt`;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    });
+    $('#lbw_report_copy').on('click', async () => {
+        // Over plain http (a phone in the home network) browsers have no clipboard API: select and copy the old way.
+        let ok = false;
+        try { await navigator.clipboard.writeText($report.val()); ok = true; } catch {
+            $report[0].focus();
+            $report[0].setSelectionRange(0, $report.val().length);
+            try { ok = document.execCommand('copy'); } catch { /* it stays selected */ }
+        }
+        if (ok) toastr.success(tr('Отчёт скопирован'));
+        else toastr.info(tr('Не скопировалось само: текст выделен, скопируй его вручную'));
+    });
+    $('#lbw_journal').prop('checked', settings().journal !== false).on('change', function () {
+        settings().journal = !!$(this).prop('checked');
+        saveSettingsDebounced();
+        setJournal(settings().journal);
+        showReport(false);
+    });
     $('#lbw_win_reset').on('click', () => {
         delete prefs().winW;
         savePrefs();
@@ -688,6 +853,7 @@ function addSettingsUI() {
 }
 
 function init() {
+    if (settings().journal === false) setJournal(false);
     $wi = $('#WorldInfo');
     const popup = document.getElementById('world_popup');
     if (!$wi.length || !popup) { console.warn('[SLAYlorebooks] World Info panel not found'); return; }
@@ -752,11 +918,12 @@ function init() {
         },
         onOrderMode: async on => {
             if (!store.data) return;
+            const book = store.name;
             if (on) {
                 if (!looksOrdered()) {
                     const n = entries().length;
                     const ok = await SillyTavern.getContext().Popup.show.confirm(tr('Пересчитать order по списку?'), tr('У всех {0} записей order станет 1000, 999, … сверху вниз, как в списке «Свой порядок». Порядок абзацев в промпте станет таким же. Тексты и ключи не меняются.', n));
-                    if (!ok) { list.render(); return; }
+                    if (!ok || store.name !== book) { list.render(); return; }
                     setOrderMode('on');
                     renumberOrders();
                     toastr.success(tr('order пересчитан по списку'));
@@ -804,7 +971,7 @@ function init() {
         saveCfg: saveSettingsDebounced,
         getCurrent: currentNativeBook,
         openBook: pickNativeBook,
-        unsaved: () => (store.name && (store.dirty.size || store.resave) ? store.name : null),
+        unsaved: () => (store.name && unsaved() ? store.name : null),
         flush,
         deleteBooks,
         usedBy: bookUsedBy,
@@ -839,29 +1006,43 @@ function init() {
     onTokens(() => { if (store.data) refreshTokens(); });
 
     onStore((kind, payload) => {
-        if (kind === 'book') onBookLoaded();
-        else if (kind === 'state') { showSaveState(payload); if (payload === 'pending') nativeStale = true; }
+        if (kind === 'book') {
+            // while another lorebook is open here, nobody tells this panel what is written into the one drawn there
+            nativeStale = true;
+            if (store.name) note('open', store.name, { a: store.base.size, b: Math.round([...store.base.values()].reduce((n, s) => n + (s?.length || 0), 0) / 1024) });
+            try { onBookLoaded(); }
+            catch (e) {
+                console.error('[SLAYlorebooks] book render failed', e);
+                noteError(store.name, e);
+                const name = store.name;
+                if (!name) return;
+                toastr.error(tr('Не получилось показать лорбук «{0}»: в файле что-то, чего это окно не понимает. Файл не изменён. Родной список открывается кнопкой с книгой.', name), '', { timeOut: 12000 });
+                pickNativeBook(null);
+            }
+        }
+        else if (kind === 'state') {
+            showSaveState(payload);
+            if (payload === 'pending') nativeStale = true;
+            // switched off while something was still unsaved: let go of the book as soon as it is written
+            if (payload === 'idle') setTimeout(() => { if (!settings().enabled && store.name && !unsaved() && !store.saving) closeBook(); }, 0);
+        }
+        else if (kind === 'renumbered') { renumbered.push(payload); note('number', store.name, { uid: payload.from, a: payload.to }); }
         else if (kind === 'blocked') { $('#world_editor_select').val(world_names.indexOf(payload)); picker.refresh(); }
         else if (kind === 'external') {
             nativeStale = true;
-            bookIssues.map = checkBook(entries());
-            updateBadge();
-            list.render();
-            updateStats();
-            // Someone is typing in the form: leave it. A focused button (say, the one that asked MemoryBooks
-            // to rewrite this entry) is no reason to keep showing the old text.
-            const ed = root.querySelector('.lbw-editor');
-            const typing = ed.contains(shadow.activeElement) && shadow.activeElement.matches('input:not([type="checkbox"]), textarea');
-            if (!typing) editor.render();
-            if (bulkOpen) bulk.render();
+            // MemoryBooks writes into the open book after every message. With the panel closed nobody sees
+            // the list, so checking and redrawing a big book each time is a wasted hitch on a phone.
+            if (panelShown()) drawExternal(); else externalPending = true;
         }
     });
+    new MutationObserver(() => { if (externalPending && panelShown()) drawExternal(); })
+        .observe($wi[0], { attributes: true, attributeFilter: ['class'] });
 
     // SillyTavern may attach its own handler after this extension starts, so the muting is (re)applied on every
     // switch: this handler runs first and the wrapper takes effect for the native one in the same event.
     // A change that lands on the book already open here means its file was replaced (an import with the same name):
     // read it again instead of keeping the old copy, which the next edit would save over the new file.
-    $('#world_editor_select').on('change', () => {
+    onNativeChange = () => {
         muteNativeBookSwitch();
         picker.refresh();
         // while lorebooks are being deleted in a row the panel waits (see deleteBooks)
@@ -875,7 +1056,8 @@ function init() {
             showWorldEditor(null).catch(e => console.error('[SLAYlorebooks] native editor reset failed', e));
         }
         syncFromNative(true);
-    });
+    };
+    $('#world_editor_select').on('change', onNativeChange);
     nativeShown = currentNativeBook();
     muteNativeBookSwitch();
     guardNativeButtons();
@@ -885,13 +1067,13 @@ function init() {
     applyWinWidth();
     // Edits within the 0.7 s debounce: send them now and ask the browser to confirm closing, since a fetch
     // started during unload can be dropped.
-    window.addEventListener('beforeunload', ev => { if (store.dirty.size) { flush(); ev.preventDefault(); ev.returnValue = ''; } });
+    window.addEventListener('beforeunload', ev => { if (unsaved() || writingClosed()) { flush(); ev.preventDefault(); ev.returnValue = ''; } });
     // Phones do not fire beforeunload when the browser is sent to the background or the tab is discarded.
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && store.dirty.size) flush(); });
-    window.addEventListener('pagehide', () => { if (store.dirty.size) flush(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && unsaved()) flush(); });
+    window.addEventListener('pagehide', () => { if (unsaved()) flush(); });
     // Touch screens wait longer before saving (see store.js); leaving a field saves right away.
     if (matchMedia('(hover: none), (pointer: coarse)').matches) {
-        host.addEventListener('focusout', () => { if (store.dirty.size) scheduleSave(200); });
+        host.addEventListener('focusout', () => { if (unsaved()) scheduleSave(200); });
     }
     apply();
     console.log('[SLAYlorebooks] loaded');

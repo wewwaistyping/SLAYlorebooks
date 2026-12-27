@@ -3,8 +3,9 @@ import {
     world_info_recursive,
     world_info_match_whole_words,
 } from '../../../../world-info.js';
-import { entryMatches } from './keys.js';
+import { entryMatches, regexRisky } from './keys.js';
 import { isSeparator } from './util.js';
+import { filterItems } from './charfilter.js';
 import { tr } from './i18n.js';
 
 // "Will this entry actually fire?" Problems are either errors (it cannot work as written)
@@ -41,6 +42,7 @@ function keyIssueRaw(key, entry) {
             }
             return { sev: 'error', msg: tr('Похоже на regex, но ST его не разберёт ({0}) и будет искать этот текст буква в букву. Не сработает.', why) };
         }
+        if (regexRisky(rx.source)) return { sev: 'warn', msg: tr('Тяжёлый regex: повтор внутри повтора или обратная ссылка. На длинном тексте такой ключ может подвесить вкладку, поэтому тестер и связи записей его не запускают.') };
         if (rx.test('') || rx.test('\x01')) return { sev: 'warn', msg: tr('Regex совпадает даже с пустым текстом: запись будет срабатывать всегда.') };
         return null;
     }
@@ -112,15 +114,19 @@ export function checkEntry(e, all = []) {
     if (e.delayUntilRecursion && !e.constant) {
         if (!world_info_recursive) out.push({ sev: 'error', msg: tr('Стоит «Только через рекурсию», а рекурсия выключена в глобальных настройках: не сработает.') });
         else if (all.length) {
-            const pullers = all.filter(x => x !== e && !isSeparator(x) && !x.disable && !x.preventRecursion && x.content && entryMatches(e, '\x01' + x.content));
-            if (!pullers.length) out.push({ sev: 'warn', msg: tr('Стоит «Только через рекурсию», но ни одна запись её не подтягивает.') });
+            const pulled = all.some(x => x !== e && !isSeparator(x) && !x.disable && !x.preventRecursion && x.content && entryMatches(e, '\x01' + x.content));
+            if (!pulled) out.push({ sev: 'warn', msg: tr('Стоит «Только через рекурсию», но ни одна запись её не подтягивает.') });
         }
     }
 
-    const cf = e.characterFilter;
-    if (cf && !cf.isExclude && Array.isArray(cf.names) && cf.names.length && !(cf.tags || []).length) {
+    const cf = filterItems(e.characterFilter);
+    if (cf.some(it => it.type === 'character' && it.state !== 'excluded')) {
         const chars = knownChars();
-        if (chars.size && !cf.names.some(n => chars.has(n))) out.push({ sev: 'warn', msg: tr('Привязана к персонажам, которых больше нет в таверне: не сработает ни у кого.') });
+        const gone = it => it.type === 'character' && !chars.has(it.name);
+        // Nobody can pass: a required character is gone, or every "one of" item is a character that is gone.
+        const oneOf = cf.filter(it => it.state === 'oneOf');
+        const dead = cf.some(it => it.state === 'required' && gone(it)) || (oneOf.length > 0 && oneOf.every(gone));
+        if (chars.size && dead) out.push({ sev: 'warn', msg: tr('Привязана к персонажам, которых больше нет в таверне: не сработает ни у кого.') });
     }
 
     if (blank && (primary.length || e.constant)) out.push({ sev: 'warn', msg: tr('Пустой текст: сработает, но ничего не добавит.') });

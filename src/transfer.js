@@ -2,10 +2,11 @@
 // entry header, but works for several entries at once and keeps unsaved edits.
 import { world_names, worldInfoCache, getFreeWorldEntryUid, deleteWIOriginalDataValue } from '../../../../world-info.js';
 import { eventSource, event_types, getRequestHeaders } from '../../../../../script.js';
-import { store, getEntry, markDirty, flush } from './store.js';
+import { store, getEntry, markDirty, flush, liveEntries, asSlots, settled, adopt } from './store.js';
 import { sortEntries, di } from './sort.js';
 import { esc, plural } from './util.js';
 import { tr } from './i18n.js';
+import { noteMove, noteError } from './journal.js';
 
 const RESULT_MOVE = 1001;
 const RESULT_COPY = 1002;
@@ -53,7 +54,15 @@ export async function askTarget(count) {
  * Copies the entries (in their list order) to the end of `target`; with move=true removes them here.
  * Every field is copied as is, including other extensions' data, like ST's native move.
  */
-export async function transferEntries(uids, target, { move }) {
+let busy = false;
+export async function transferEntries(uids, target, opts) {
+    // Two at once into the same lorebook: each reads it before the other has written, and the later one wins.
+    if (busy) { toastr.info(tr('Прошлый перенос ещё идёт, подожди немного')); return false; }
+    busy = true;
+    try { return await transferNow(uids, target, opts); } finally { busy = false; }
+}
+
+async function transferNow(uids, target, { move }) {
     if (!store.data || !target || target === store.name) return false;
     const data = store.data;
     // The book may change while we wait (a rename, an external reload): then the uids would point at other entries.
@@ -62,19 +71,23 @@ export async function transferEntries(uids, target, { move }) {
     if (switched()) return false;
     let tdata;
     try {
+        if (!await settled(target)) throw new Error('still being written');
         const res = await fetch('/api/worldinfo/get', { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify({ name: target }), cache: 'no-cache' });
-        if (res.ok) tdata = await res.json();
+        if (res.ok) tdata = asSlots(await res.json());
     } catch { /* handled below */ }
     if (!tdata?.entries || typeof tdata.entries !== 'object') { toastr.error(tr('Не получилось открыть «{0}»', target)); return false; }
     if (switched()) return false;
+    // A script's copy of the target can still be on its way to the file: it must not erase what is moved now.
+    adopt(target, tdata);
 
     const ids = new Set(uids.map(Number));
-    const picked = sortEntries(Object.values(data.entries), 'custom').filter(e => ids.has(e.uid));
-    if (!picked.length) return false;
+    const picked = sortEntries(liveEntries(data), 'custom').filter(e => ids.has(e.uid));
+    if (!picked.length) { toastr.warning(tr('Лорбук сменился, перенос отменён')); return false; }
+    const sent = new Map(picked.map(e => [e.uid, JSON.stringify(e)]));
 
     // Continue the target's numbering when its order already counts down by 1 along the list.
-    const tSeq = sortEntries(Object.values(tdata.entries), 'custom');
-    const consecutive = tSeq.length >= 2 && tSeq.every((e, i) => i === 0 || Number(tSeq[i - 1].order) - Number(e.order) === 1);
+    const tSeq = sortEntries(Object.values(tdata.entries).filter(e => e && typeof e === 'object' && !Array.isArray(e)), 'custom');
+    const consecutive = tSeq.length >= 3 && tSeq.every((e, i) => i === 0 || Number(tSeq[i - 1].order) - Number(e.order) === 1);
     let nextDisplay = tSeq.reduce((m, e) => Math.max(m, di(e)), -1) + 1;
     let nextOrder = consecutive ? Number(tSeq[tSeq.length - 1].order) - 1 : null;
 
@@ -92,20 +105,29 @@ export async function transferEntries(uids, target, { move }) {
         if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     } catch (e) {
         console.error('[SLAYlorebooks] transfer save failed', e);
+        noteError(target, e);
         toastr.error(tr('Не удалось сохранить «{0}»', target));
         return false;
     }
+    noteMove(store.name, target, picked.length, move);
     worldInfoCache.set(target, tdata);
     await eventSource.emit(event_types.WORLDINFO_UPDATED, target, tdata);
 
     if (move) {
         if (switched()) { toastr.warning(tr('Записи скопированы, но не удалены отсюда: лорбук сменился')); return true; }
+        let kept = 0;
         for (const e of picked) {
+            // edited while it was on its way: the copy has the old text, so this one stays
+            if (JSON.stringify(data.entries[e.uid]) !== sent.get(e.uid)) { kept++; continue; }
             delete data.entries[e.uid];
             deleteWIOriginalDataValue(data, e.uid);
             markDirty(e.uid);
         }
         await flush();
+        if (kept) {
+            toastr.warning(tr('Записи скопированы в «{0}», но те, что менялись во время переноса, остались и тут: {1}', target, kept), '', { timeOut: 10000 });
+            return true;
+        }
     }
     const n = picked.length;
     toastr.success(tr(move ? tr('Перенесено в «{0}»: {1} {2}') : tr('Скопировано в «{0}»: {1} {2}'), target, n, plural(n, 'запись', 'записи', 'записей')));

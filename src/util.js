@@ -31,8 +31,13 @@ let prefsCache = null;
 export function prefs() {
     if (prefsCache) return prefsCache;
     try { prefsCache = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); } catch { prefsCache = {}; }
-    prefsCache.collapsed ??= {};
-    prefsCache.lastUid ??= {};
+    if (!prefsCache || typeof prefsCache !== 'object' || Array.isArray(prefsCache)) prefsCache = {};
+    // These are keyed by lorebook name. A plain object would answer "constructor" or "toString" with its own
+    // built-in members, so they are objects without a prototype.
+    for (const k of ['collapsed', 'lastUid', 'orderMode', 'orderTop']) {
+        const old = prefsCache[k];
+        prefsCache[k] = Object.assign(Object.create(null), old && typeof old === 'object' && !Array.isArray(old) ? old : null);
+    }
     return prefsCache;
 }
 export const savePrefs = debounce(() => {
@@ -58,7 +63,7 @@ export function positionValue(e) {
     return e.position === 4 ? `4:${e.role ?? 0}` : String(e.position ?? 0);
 }
 export function positionShort(e) {
-    switch (Number(e.position)) {
+    switch (Number(e.position ?? 0)) {
         case 0: return '↑Char';
         case 1: return 'Char↓';
         case 2: return '↑AN';

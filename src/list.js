@@ -77,7 +77,7 @@ export function createList(el, { onSelect, onMove, onChecked, onBulkEdit, onOrde
 
     const collapsed = () => {
         const key = store.name || '';
-        p.collapsed[key] ??= [];
+        if (!Array.isArray(p.collapsed[key])) p.collapsed[key] = [];
         return p.collapsed[key];
     };
     // Touch screens reorder with the ↑↓ buttons; a draggable row there only adds a long-press drag ghost.
@@ -466,6 +466,12 @@ export function createList(el, { onSelect, onMove, onChecked, onBulkEdit, onOrde
         get sel() { return ui.sel; },
         get sortMode() { return ui.sort; },
         get checked() { return [...ui.checked]; },
+        /** An entry got another uid (see mergeMine in store.js): ticks and the selection go with it. */
+        renumber(from, to) {
+            if (ui.checked.delete(from)) ui.checked.add(to);
+            if (ui.lastCb === from) ui.lastCb = to;
+            if (ui.sel === from) ui.sel = to;
+        },
         clearChecked,
         focusSearch: () => $search.focus(),
         resetForBook() { hayCache.clear(); ui.q = ''; ui.filter = 'all'; $search.value = ''; ui.sel = null; ui.checked.clear(); ui.lastCb = null; },

@@ -1,5 +1,5 @@
 import { deleteWIOriginalDataValue } from '../../../../world-info.js';
-import { store, entries, getEntry, val, setField, setMode, setDisabled, setPosition, markDirty } from './store.js';
+import { store, entries, getEntry, val, setField, setMode, setDisabled, setPosition, markDirty, stillSame } from './store.js';
 import { folderLayout } from './sort.js';
 import { moveToFolder, moveStep } from './order.js';
 import { askTarget, transferEntries } from './transfer.js';
@@ -163,23 +163,27 @@ export function createBulk(el, { getChecked, onDone, onClose, onMoved = () => on
                 break;
             }
             case 'transfer': {
+                const same = stillSame(ids);
                 const pick = await askTarget(ids.length);
                 if (!pick) return;
-                if (await transferEntries(ids, pick.target, { move: pick.move })) onDone('', ids.length, { cleared: pick.move });
+                if (await transferEntries(same(), pick.target, { move: pick.move })) onDone('', ids.length, { cleared: pick.move });
                 break;
             }
             case 'enable': each(e => setDisabled(e, false)); onDone(tr('Включено'), ids.length); break;
             case 'disable': each(e => setDisabled(e, true)); onDone(tr('Выключено'), ids.length); break;
             case 'delete': {
                 const ctx = SillyTavern.getContext();
+                const book = store.name;
+                const same = stillSame(ids);
                 const ok = await ctx.Popup.show.confirm(tr('Удалить {0} {1}?', ids.length, plural(ids.length, 'запись', 'записи', 'записей')), tr('Это нельзя отменить.'));
-                if (!ok) return;
-                for (const u of ids) {
+                if (!ok || store.name !== book) return;
+                const left = same(); // not the ones gone or rewritten while the question was on screen
+                for (const u of left) {
                     delete store.data.entries[u];
                     deleteWIOriginalDataValue(store.data, u);
                     markDirty(u);
                 }
-                onDone(tr('Удалено'), ids.length, { cleared: true });
+                onDone(tr('Удалено'), left.length, { cleared: true });
                 break;
             }
         }

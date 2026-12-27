@@ -9,10 +9,12 @@ import {
     world_info_budget_cap,
 } from '../../../../world-info.js';
 import { eventSource, event_types, getMaxPromptTokens } from '../../../../../script.js';
+import { user_avatar } from '../../../../personas.js';
 import { store, entries, flush } from './store.js';
 import { entryMatches, keyRanges } from './keys.js';
 import { mountBuilder } from './builder.js';
 import { isForced, isSuppressed } from './check.js';
+import { listFilter, filterItems, filterBlock } from './charfilter.js';
 import { tokenInfo, tokenSum, requestTokens } from './tokens.js';
 import { esc, tokLabel, fmtTokens, plural, prefs, savePrefs, debounce, isSeparator } from './util.js';
 import { tr } from './i18n.js';
@@ -28,21 +30,31 @@ function currentCharacter() {
     if (!ch) return null;
     const file = String(ch.avatar || '').replace(/\.[^/.]+$/, '');
     const tagIds = (ctx.tagMap?.[ch.avatar] || []).map(String);
-    return { file, tagIds };
+    return { file, tagIds, persona: String(user_avatar || '') };
 }
 
 /** Same rule as ST's character filter. Returns a reason or null. */
 function characterBlock(e, ch) {
     const cf = e.characterFilter;
     if (!cf || !ch) return null;
-    const names = cf.names || [], tags = (cf.tags || []).map(String);
-    if (!names.length && !tags.length) return null;
-    // ST applies the name list and the tag list one after the other: to be included the character
-    // must pass both; to be excluded, matching either is enough.
-    const nameHit = names.includes(ch.file), tagHit = tags.some(t => ch.tagIds.includes(t));
-    if (cf.isExclude) return nameHit || tagHit ? tr('фильтр персонажей: этот персонаж исключён') : null;
-    const ok = (!names.length || nameHit) && (!tags.length || tagHit);
-    return ok ? null : tr('фильтр персонажей: только для других персонажей');
+    if (!listFilter && !Array.isArray(cf)) {
+        // SillyTavern before 1.20, the filter as it stores it.
+        const names = cf.names || [], tags = (cf.tags || []).map(String);
+        if (!names.length && !tags.length) return null;
+        // ST applies the name list and the tag list one after the other: to be included the character
+        // must pass both; to be excluded, matching either is enough.
+        const nameHit = names.includes(ch.file), tagHit = tags.some(t => ch.tagIds.includes(t));
+        if (cf.isExclude) return nameHit || tagHit ? tr('фильтр персонажей: этот персонаж исключён') : null;
+        const ok = (!names.length || nameHit) && (!tags.length || tagHit);
+        return ok ? null : tr('фильтр персонажей: только для других персонажей');
+    }
+    // SillyTavern 1.20: a list of characters, tags and personas. A filter still in the old shape is read
+    // the way ST converts it when it loads the book.
+    const b = filterBlock(filterItems(cf), ch);
+    if (!b) return null;
+    const persona = b.item.type === 'persona';
+    if (b.why === 'excluded') return persona ? tr('фильтр персонажей: эта персона исключена') : tr('фильтр персонажей: этот персонаж исключён');
+    return persona ? tr('фильтр персонажей: только для другой персоны') : tr('фильтр персонажей: только для других персонажей');
 }
 
 function delayBlock(e, chatLen) {
@@ -212,10 +224,11 @@ export function createTester(el, { onOpen, addKey }) {
         + `<span class="lbw-res-t">${tokLabel(tokenInfo(it.e.content))}</span></div>`;
 
     // ---------- keyword simulation (this book / all active) ----------
-    async function runKeys(scope) {
+    async function runKeys(scope, stale = () => false) {
         const text = $text.value;
         const ctx = SillyTavern.getContext();
         const { items: raw, activeHasMine } = await collect(scope);
+        if (stale()) return; // a newer run started meanwhile; it will write the output
         const items = raw.filter(it => !isSeparator(it.e) || it.e.content);
         lastItems = items;
         requestTokens(items.map(it => it.e.content));
@@ -358,10 +371,12 @@ export function createTester(el, { onOpen, addKey }) {
     let runJob = 0;
     async function run() {
         const job = ++runJob;
-        p.testText = $text.value === SAMPLE ? '' : $text.value; savePrefs();
+        // Only what the user typed is remembered for the next visit. Messages taken from a chat stay in the
+        // field until the page reloads and are not written to the browser's storage.
+        if (!chatMsgs && $text.value.length <= 20000) { p.testText = $text.value === SAMPLE ? '' : $text.value; savePrefs(); }
         showSource();
         const scope = $scope.value;
-        if (scope === 'st') await runST(() => job !== runJob); else await runKeys(scope);
+        if (scope === 'st') await runST(() => job !== runJob); else await runKeys(scope, () => job !== runJob);
     }
     const runSoon = debounce(run, 250);
 

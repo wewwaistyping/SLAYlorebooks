@@ -22,6 +22,8 @@ export function humanize(key) {
 }
 
 function humanizeRaw(key) {
+    // the patterns below are quadratic on a very long key; nobody reads such a key as words anyway
+    if (key.length > 2000) return key.startsWith('/') ? { ok: false, raw: key } : { ok: true, plain: true, segs: [{ t: 's', v: key }] };
     const m = /^\/([\s\S]+)\/([a-z]*)$/.exec(key);
     if (!m) return { ok: true, plain: true, segs: [{ t: 's', v: key }] };
     let body = m[1];
@@ -177,7 +179,64 @@ export function buildKey(word, type) {
 
 // ---------- matching, same rules as SillyTavern's WorldInfoBuffer.matchKeys ----------
 // Macro substitution is slow (~8 µs per key) and almost no key has macros, so only keys with "{{" go through it.
-const subst = key => String(/\{\{|<(?:USER|BOT)>/i.test(String(key)) ? (substituteParams(key) ?? '') : key).trim();
+// Macros that write variables are left alone: SillyTavern runs them when it generates, and looking at a
+// lorebook here must not change anything.
+const WRITES = /\{\{\s*(?:set|add|inc|dec)(?:global)?var\b/i;
+const subst = key => String(/\{\{|<(?:USER|BOT)>/i.test(String(key)) && !WRITES.test(String(key)) ? (substituteParams(key) ?? '') : key).trim();
+
+/**
+ * A regex with a repeat inside a repeat, like /(a+)+$/, can take minutes on a few dozen letters. SillyTavern
+ * runs keys only while it generates; this panel runs them whenever an entry is opened (links, check, tester),
+ * so one such key in a downloaded lorebook would freeze the tab on sight. They are not run here; the check
+ * tab says so. What still turns out slow is run once and then left alone until the page reloads.
+ */
+const riskyCache = new Map();
+export function regexRisky(source) {
+    if (riskyCache.has(source)) return riskyCache.get(source);
+    const r = regexRiskyRaw(source);
+    if (riskyCache.size > 5000) riskyCache.clear();
+    riskyCache.set(source, r);
+    return r;
+}
+function regexRiskyRaw(src) {
+    const stack = [];
+    let inClass = false;
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === '\\') { if (!inClass && /[1-9k]/.test(src[i + 1] || '')) return true; i++; continue; } // backreference
+        if (inClass) { if (ch === ']') inClass = false; continue; }
+        if (ch === '[') { inClass = true; continue; }
+        if (ch === '(') { stack.push({ inner: false }); continue; }
+        if (ch === ')') {
+            const g = stack.pop();
+            if (!g) continue;
+            const next = src.slice(i + 1, i + 14);
+            const lim = /^\{(\d+)(,(\d*))?\}/.exec(next);
+            const many = /^[+*]/.test(next) || (!!lim && (lim[2] ? (lim[3] === '' || Number(lim[3]) > 10) : Number(lim[1]) > 10));
+            if (g.inner && many) return true;
+            if (stack.length && (g.inner || many)) stack[stack.length - 1].inner = true;
+            continue;
+        }
+        // a repeat or a choice inside a group: harmless alone, heavy when the group itself is repeated
+        if (stack.length && (ch === '+' || ch === '*' || ch === '|' || (ch === '{' && /^\{\d+,/.test(src.slice(i, i + 8))))) stack[stack.length - 1].inner = true;
+    }
+    return false;
+}
+const slowKeys = new Set();
+const slowOnce = new Set();
+function timedTest(rx, needle, text) {
+    if (slowKeys.has(needle) || regexRisky(rx.source)) return false;
+    const t0 = performance.now();
+    rx.lastIndex = 0;
+    const hit = rx.test(text);
+    const ms = performance.now() - t0;
+    // One slow run may be the browser collecting garbage; a second one, or a whole second, is the key itself.
+    if (ms > 1000 || (ms > 150 && slowOnce.has(needle))) {
+        slowKeys.add(needle);
+        console.warn('[SLAYlorebooks] slow regex key, not run again until the page reloads:', needle);
+    } else if (ms > 150) slowOnce.add(needle);
+    return hit;
+}
 const rxCache = new Map();
 function getRegex(needle) {
     if (rxCache.has(needle)) return rxCache.get(needle);
@@ -202,7 +261,7 @@ export function keyMatches(text, key, entry) {
     const needle = subst(key);
     if (!needle) return false;
     const rx = getRegex(needle);
-    if (rx) { rx.lastIndex = 0; return rx.test(text); }
+    if (rx) return timedTest(rx, needle, text);
     const cs = entry.caseSensitive ?? world_info_case_sensitive;
     const hay = cs ? text : text.toLowerCase();
     const nd = cs ? needle : needle.toLowerCase();
@@ -236,6 +295,7 @@ export function keyRanges(entry, text) {
         if (!needle) continue;
         const rx = getRegex(needle);
         let g;
+        if (rx && (slowKeys.has(needle) || regexRisky(rx.source))) continue;
         if (rx) g = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : rx.flags + 'g');
         else {
             const cs = entry.caseSensitive ?? world_info_case_sensitive;

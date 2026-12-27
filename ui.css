@@ -294,7 +294,7 @@ button { font: inherit; color: inherit; }
 .lbw-test-n { width: 4.5em; }
 .lbw-scope { width: auto; }
 .lbw-test-text { min-height: 150px; }
-.lbw-test-hl { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; padding: 8px 10px; border: 1px solid var(--lbw-line); border-radius: 8px; background: var(--lbw-well); max-height: 280px; overflow: auto; }
+.lbw-test-hl { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; padding: 8px 10px; border: 1px solid var(--lbw-line); border-radius: 8px; background: var(--lbw-well); max-height: 280px; overflow: auto; flex-shrink: 0; }
 .lbw-test-hl mark { background: color-mix(in srgb, var(--lbw-key) 35%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
 .lbw-test-sum { font-size: 1.05em; }
 .lbw-res-g { display: flex; flex-direction: column; gap: 3px; }
@@ -444,6 +444,8 @@ button { font: inherit; color: inherit; }
 @media (hover: none), (pointer: coarse) {
     .lbw-cb, .lbw-fold-cb { opacity: .8; width: 18px; height: 18px; }
     .lbw-row { grid-template-columns: 20px 9px minmax(0, 1fr) auto; }
+    /* the dot's tap area keeps clear of the tick box on its left: a near miss must not switch an entry off */
+    .lbw-dot-btn::before { inset: -9px -9px -9px -2px; }
     .lbw-fold { grid-template-columns: 24px 20px minmax(0, 1fr) auto; }
     .lbw-fold-c { width: 24px; height: 24px; }
     /* iOS zooms into inputs with text smaller than 16 px */
@@ -503,6 +505,7 @@ button { font: inherit; color: inherit; }
 .lbw-pm-confirm > b { padding: 0 10px; color: var(--lbw-danger); }
 .lbw-pm-confirm ul { margin: 0; padding: 0 10px 0 28px; max-height: 9.5em; overflow-y: auto; overflow-wrap: anywhere; }
 .lbw-pm-warn span { color: var(--lbw-warn); }
+.lbw-pm-sent { padding: 0 10px; color: var(--lbw-warn); }
 .lbw-pm-keep, .lbw-pm-type { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 10px; cursor: pointer; }
 .lbw-pm-num { width: 5em; }
 .lbw-pm-err { padding: 0 10px; color: var(--lbw-danger); }

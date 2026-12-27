@@ -14,6 +14,10 @@
         max-height: none !important;
         left: 0 !important;
         right: 0 !important;
+        /* SillyTavern's iOS styles put drawers at top: 0 and push them down with a margin, and Moving UI
+           stores its own top; with the margin reset here the panel would cover the top bar or run off the
+           bottom. This is SillyTavern's own desktop value. */
+        top: var(--topBarBlockSize) !important;
         margin: 0 auto !important;
     }
 }

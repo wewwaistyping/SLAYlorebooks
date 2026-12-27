@@ -37,6 +37,28 @@ export function setOrderMode(mode) {
     savePrefs();
 }
 /**
+ * Called when a lorebook is opened or re-read. "On" is remembered by the book's name, and the file under that
+ * name may be another book by now (a new version imported over it). The mode leaves orders counting down by 1
+ * along the list; an order typed by hand or a few entries moved in from another book break that in a place or
+ * two. When most of the list does not count down, the book was not left by the mode: the remembered choice is
+ * dropped, and ticking the box again asks before it renumbers anything.
+ * @returns {boolean} true when the mode was switched off
+ */
+export function recheckOrderMode() {
+    if (!store.data || orderMode() !== 'on') return false;
+    const seq = sortEntries(entries(), 'custom');
+    if (seq.length < 2) return false;
+    let inStep = 0;
+    for (let i = 0; i < seq.length - 1; i++) if (Number(seq[i].order) - Number(seq[i + 1].order) === 1) inStep++;
+    // one order typed by hand breaks two neighbouring pairs, so "most" is half, not nearly all
+    if (inStep >= (seq.length - 1) * 0.5) return false;
+    const p = prefs();
+    delete p.orderMode[store.name];
+    delete p.orderTop[store.name];
+    savePrefs();
+    return true;
+}
+/**
  * True only when order already counts down by exactly 1 along the list (1000, 999, 998, …).
  * Merely decreasing orders (300, 200, 100) do not count: renumbering them would shift the book
  * against entries of other lorebooks, which ST sorts together with these.
@@ -146,6 +168,15 @@ export function insertAfter(e, ref, { renumber = false } = {}) {
         setDisplayIndex(e, others.reduce((m, x) => Math.max(m, di(x)), -1) + 1);
     } else {
         const at = di(ref);
+        // Converters often give every entry the same place, and the order is then decided by order and uid:
+        // "after this one" exists only once all of them have places of their own.
+        const seq = sortEntries(others, 'custom');
+        const i = seq.findIndex(x => x.uid === ref.uid);
+        if (i >= 0 && seq[i + 1] && di(seq[i + 1]) === at) {
+            seq.splice(i + 1, 0, e);
+            applySequence(seq, renumber);
+            return;
+        }
         for (const x of others) {
             if (x.uid !== ref.uid && di(x) > at) setDisplayIndex(x, di(x) + 1);
         }

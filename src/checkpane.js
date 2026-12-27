@@ -1,6 +1,6 @@
 import { world_names } from '../../../../world-info.js';
 import { getRequestHeaders } from '../../../../../script.js';
-import { store, entries } from './store.js';
+import { store, entries, liveEntries, tidyBook } from './store.js';
 import { checkBook, bookIssues, worst } from './check.js';
 import { sortEntries } from './sort.js';
 import { esc, plural, prefs, savePrefs } from './util.js';
@@ -85,12 +85,14 @@ export function createCheckPane(el, { onOpen }) {
                     if (res.ok) data = await res.json();
                 } catch { /* skip unreadable book */ }
             }
-            if (data?.entries) {
-                const list = Object.values(data.entries).filter(e => e && typeof e === 'object');
-                const map = checkBook(list);
-                const c = counts(map);
-                if (c.err) results.push({ name, map, list, c });
-            }
+            try {
+                if (data?.entries && typeof data.entries === 'object') {
+                    const list = liveEntries(name === store.name ? data : tidyBook(data));
+                    const map = checkBook(list);
+                    const c = counts(map);
+                    if (c.err) results.push({ name, map, list, c });
+                }
+            } catch (e) { console.error('[SLAYlorebooks] check failed', name, e); }
             if (i % 8 === 0) $all.innerHTML = `<div class="lbw-muted">${tr('Проверено {0} из {1}…', i + 1, names.length)}</div>`;
         }
         if (job !== allJob) return;

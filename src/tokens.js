@@ -20,6 +20,9 @@ let notifyTimer = 0;
 let tokenizer = '';           // tokenizer the cache belongs to
 let disk = new Map();         // hash -> number, mirrored to localStorage
 let diskTimer = 0;
+const failed = new Set();     // texts this tokenizer gave no count for: they keep the estimate
+let warm = '';                // tokenizer that has already answered once
+let first = null;             // its first count, while it runs
 
 export function onTokens(fn) { listener = fn; }
 
@@ -36,6 +39,7 @@ function syncTokenizer() {
     if (k === tokenizer) return;
     tokenizer = k;
     cache.clear();
+    failed.clear();
     forgetQueue();
     disk = loadDisk(k);
 }
@@ -74,7 +78,7 @@ export function tokenInfo(text) {
     let n = cache.get(s);
     if (n == null) {
         const d = disk.get(hash(s));
-        if (d != null) { n = d; cache.set(s, n); }
+        if (d > 0) { n = d; cache.set(s, n); } // a 0 kept by an older version was a failed count
     }
     return n != null ? { n, exact: true } : { n: approxTokens(s), exact: false };
 }
@@ -90,7 +94,7 @@ export function requestTokens(texts) {
     syncTokenizer();
     for (const t of texts) {
         const s = t ?? '';
-        if (!s || pending.has(s) || tokenInfo(s).exact) continue;
+        if (!s || pending.has(s) || failed.has(s) || tokenInfo(s).exact) continue;
         pending.add(s);
         queue.push(s);
     }
@@ -104,9 +108,38 @@ export async function countNow(text) {
     syncTokenizer();
     const known = tokenInfo(s);
     if (known.exact) return known.n;
-    const n = await SillyTavern.getContext().getTokenCountAsync(s);
-    remember(s, n);
+    const forKey = tokenizer;
+    const n = await count(s);
+    if (forKey === tokenizer) remember(s, n);
     return n;
+}
+
+/**
+ * SillyTavern's server loads a tokenizer on its first request, and requests that come while it is loading get 0.
+ * So the first count of every tokenizer goes alone, the others wait for it.
+ */
+async function count(s) {
+    const key = tokenizer;
+    while (warm !== key && first) await first;
+    if (warm === key) return ask(s);
+    const p = ask(s);
+    // a request that hangs must not hold the others for good
+    first = Promise.race([p, new Promise(r => setTimeout(r, 15000))]).catch(() => {}).then(() => { first = null; warm = key; });
+    return p;
+}
+
+/** The count, or null when the tokenizer gave none: text that is not blank cannot be 0 tokens long. */
+async function ask(s) {
+    const st = SillyTavern.getContext();
+    let n = await st.getTokenCountAsync(s);
+    if (n > 0) return n;
+    if (!s.trim()) return 0;
+    if (st.mainApi !== 'openai') {
+        // SillyTavern has kept that 0 for this text; with another padding it asks the server again
+        await new Promise(r => setTimeout(r, 1000));
+        n = await st.getTokenCountAsync(s, 1) - 1;
+    }
+    return n > 0 ? n : null;
 }
 
 export function forgetQueue() {
@@ -136,8 +169,8 @@ function pump() {
         const s = queue.shift();
         const forKey = tokenizer;
         running++;
-        SillyTavern.getContext().getTokenCountAsync(s)
-            .then(n => { if (forKey === tokenizer) remember(s, n); })
+        count(s)
+            .then(n => { if (forKey !== tokenizer) return; if (n === null) failed.add(s); else remember(s, n); })
             .catch(() => { /* tokenizer unavailable: keep the estimate */ })
             .finally(() => { pending.delete(s); running--; pump(); });
     }
